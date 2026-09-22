@@ -1,0 +1,52 @@
+# CODEOWNERS —— 契约保护机制
+#
+# 为什么这条最重要：
+#   ConstraintStack Schema 是全队唯一的共享数据结构。
+#   它被单方面改坏一次，B / C / D 三个人的代码同时挂。
+#   CODEOWNERS 让这件事在 GitHub 层面就不可能发生。
+#
+# ⚠️ 当前状态：仓库刚建，只有 1 个账号。以下全部暂由 @ghhhh92 兜底。
+#    D1 站会确认各成员 GitHub 账号后，按下方角色表替换为真实账号。
+#
+# ── 角色 → 账号 映射（D1 站会填写）─────────────────────────────────────
+#   A  集成 / 部署    ：@ghhhh92
+#   B  数据 / 检索    ：@TODO-B
+#   C  求解器 / 契约  ：@TODO-C
+#   D  会话 / 接口    ：@TODO-D
+#   E  评测 / 文档    ：@TODO-E
+# ───────────────────────────────────────────────────────────────────────
+
+# 默认兜底：任何人改动都需 A review（防止出现无人认领的文件）
+*                                      @ghhhh92
+
+# ★ 契约文件：任何改动必须 C 和 D 同时 approve
+/contracts/                            @ghhhh92
+/solver/schema.py                      @ghhhh92
+/data/lexicons/                        @ghhhh92
+
+# ★ 校验器：C + E 共用同一份，禁止各写一份
+/verify/                               @ghhhh92
+
+# 评测与门禁：E 拥有
+/eval/                                 @ghhhh92
+
+# 部署与 CI：A 拥有
+/deploy/                               @ghhhh92
+/.github/                              @ghhhh92
+
+# 数据：B 拥有（原始数据只读，改清洗脚本需 B review）
+/data/                                 @ghhhh92
+
+# 求解器：C 拥有
+/solver/                               @ghhhh92
+
+# 检索：B 拥有
+/retrieval/                            @ghhhh92
+
+# 会话与接口：D 拥有
+/dialog/                               @ghhhh92
+/api/                                  @ghhhh92
+
+# 文档：全员可改，E 兜底
+/docs/                                 @ghhhh92
+README.md                              @ghhhh92

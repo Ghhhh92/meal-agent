@@ -1,0 +1,27 @@
+# ============================================================================
+# .gitattributes
+# 作用：防止 Git 的自动转换破坏「文档里那些实测数字」的字节基础。
+# ============================================================================
+
+# ── 源码与文档：统一 LF，避免 Windows/macOS 混合提交产生整文件 diff ──
+*.py    text eol=lf
+*.md    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+*.txt   text eol=lf
+*.sh    text eol=lf
+
+# ── 二进制产物（冗余保护，.gitignore 已拦，此处防误提交）──────────────
+*.png   binary
+*.jpg   binary
+*.pdf   binary
+*.pptx  binary
+*.docx  binary
+
+# ── 原始数据：逐字节保真，禁止任何自动转换 ─────────────────────────────
+# recipes_sample_2000.csv 是 GBK 编码，且文档中全部数据层数字
+# （17462 / 8224 / 2298 / 437 / 1798 / 968 …）都依赖其字节内容。
+# 任何行尾或编码的自动转换都会让 data/build/verify_dataset.py 的比对结果漂移。
+# 注意：本条必须放在文件末尾 —— Git 以「最后一条匹配的规则」为准。
+data/raw/**  -text

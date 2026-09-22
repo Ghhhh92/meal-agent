@@ -1,0 +1,120 @@
+# ============================================================================
+# CI 门禁 —— 把「铁律」变成机器执行，否则它只是口号
+#
+# 设计原则：D1 当天就是绿的（骨架期大量模块还不存在），
+#           随代码落地逐步收紧，绝不长期挂着红灯（红灯等于没有门禁）。
+# ============================================================================
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── 1. 数据数字复现门禁（D1 即生效，是本项目最早也最硬的一道闸）──────
+  # 文档/PPT 里引用的 66 个数据层数字，任何一次提交都必须在原始数据上复现一致。
+  data-fact-gate:
+    name: 数据数字复现门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 校验文档引用的数据层数字
+        run: |
+          python data/build/verify_dataset.py \
+            --csv      data/raw/recipes_sample_2000.csv \
+            --profiles data/raw/profiles_50.json
+
+  # ── 2. 语法门禁（D1 即生效）──────────────────────────────────────────
+  syntax:
+    name: 语法与导入检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 编译全部 Python 源文件
+        run: python -m compileall -q .
+
+  # ── 3. 单元测试（有测试文件后自动生效）──────────────────────────────
+  unit-tests:
+    name: 单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装测试依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+      - name: 跑测试（无测试文件时跳过）
+        run: |
+          if [ -z "$(find . -name 'test_*.py' -o -name '*_test.py' \
+                    | grep -v '/.venv/' || true)" ]; then
+            echo "尚无测试文件，跳过（C/D 交付测试后自动生效）"
+            exit 0
+          fi
+          pytest -q
+
+  # ── 4. 硬约束 + 幻觉门禁（E 交付 eval/runner.py 后自动生效）──────────
+  # W2 起这是硬红线：违规数 ≠ 0 或幻觉率 ≠ 0 直接拒绝合并，不允许带入下一周。
+  hard-constraint-gate:
+    name: 硬约束与幻觉门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+      - name: 硬约束门禁 —— 违规数必须为 0
+        run: |
+          if [ ! -f eval/runner.py ]; then
+            echo "eval/runner.py 尚未交付（E 的 D1 任务），跳过"
+            exit 0
+          fi
+          python -m eval.runner --suite hard --llm mock
+      - name: 幻觉门禁 —— 菜谱幻觉率必须为 0
+        run: |
+          if [ ! -f eval/runner.py ]; then
+            echo "eval/runner.py 尚未交付（E 的 D1 任务），跳过"
+            exit 0
+          fi
+          python -m eval.runner --suite existence --llm mock
+
+  # ── 5. 代码规范（有 pyproject.toml 后自动生效）───────────────────────
+  lint:
+    name: 代码规范
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: ruff
+        run: |
+          if [ ! -f pyproject.toml ]; then
+            echo "pyproject.toml 尚未交付（A 的 D1 任务），跳过"
+            exit 0
+          fi
+          pip install ruff
+          ruff check .
