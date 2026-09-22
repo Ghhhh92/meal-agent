@@ -34,7 +34,7 @@
 ## 快速开始
 
 ```bash
-git clone git@github.com:ghhhh92/meal-agent.git
+git clone https://github.com/Ghhhh92/meal-agent.git
 cd meal-agent
 
 # 0. 先验证文档里的数据层数字（B 的 D1 第一件事）
