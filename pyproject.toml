@@ -1,0 +1,69 @@
+[project]
+name = "meal-agent"
+version = "0.1.0"
+description = "个性化膳食规划 Agent —— ZX-2026-0301 方太人工智能专项赛"
+requires-python = ">=3.11"
+
+# ⚠️ 依赖只写「真正确定要用」的，其余等 W1 D1-D2 实测后追加。
+#    版本策略：锁定次版本号（~=），不锁死补丁号，避免被安全更新卡住。
+dependencies = [
+    # ── 服务层 ───────────────────────────────────────────────
+    "fastapi~=0.115",
+    "uvicorn[standard]~=0.32",
+
+    # ── 数据校验（约束栈 Schema 的唯一建模工具）──────────────
+    "pydantic~=2.9",
+
+    # ── 检索层 ───────────────────────────────────────────────
+    "jieba~=0.42",
+    "rank-bm25~=0.2",
+
+    # ── 推理与向量模型 ──────────────────────────────────────
+    # [待核实: W1 D1 由 A 实测确定 vLLM 与 FlagEmbedding 的可用版本组合]
+    # 未实测前不写死版本，避免 CI 装不上一个没人验证过的组合
+]
+
+[project.optional-dependencies]
+# 本机开发用（A 的 GPU 环境）；CI 只装 pytest + ruff，不装这些
+gpu = [
+    "vllm",
+    "FlagEmbedding",
+    "torch",
+]
+dev = [
+    "pytest~=8.3",
+    "ruff~=0.7",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# ============================================================================
+# ruff —— CI 的 lint job 读取本文件后自动生效
+# ============================================================================
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "I",    # isort（import 顺序）
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear（常见 bug 模式）
+    "SIM",  # flake8-simplify
+]
+ignore = [
+    "E501",  # 行长由 formatter 管，lint 不重复报
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 脚本类文件允许较松：核验脚本追求"任何环境裸跑"，不追求风格统一
+"data/build/*.py" = ["E", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["solver/tests", "eval", "verify"]
+python_files = ["test_*.py", "*_test.py"]
+addopts = "-q"
