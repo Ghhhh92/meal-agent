@@ -81,7 +81,8 @@ pytest -q
 - **禁止**直推 `main`；**禁止** `git push --force` 到 `main`。
   **⚠️ 本仓库是 GitHub Free + 私有仓库，开不了分支保护**（官方明文：私有仓库需 Pro）→ 靠仓库内钩子 + 站会抽查兜底。**每人跑一次**：
   `git config core.hooksPath scripts/git-hooks`
-  （自检：`git push --dry-run origin main` 应被拒绝。钩子在 `scripts/git-hooks/` 里受版本控制，以后改动 `git pull` 即生效。）
+  （确认：`git config --get core.hooksPath` 输出 `scripts/git-hooks`。钩子在 `scripts/git-hooks/` 里受版本控制，以后改动 `git pull` 即生效。
+  ⚠️ **别用 `git push --dry-run` 自检**——实测 dry-run 不触发钩子，会得到"没拦住"的假象。急推 main 用 `git push --no-verify`，并在群里说明。）
   想升级成机器强制 → 学生包免费拿 Pro（`education.github.com/pack`）。
 - **CI 硬红线**：W2 起，任何人提交导致「硬约束违规数」或「菜谱幻觉数」**出现非零增长**，CI 直接拒绝合并。
 

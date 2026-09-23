@@ -21,11 +21,22 @@
 #
 # ── 怎么确认装好了 ──────────────────────────────────────────────────────────
 #
-#   git config --get core.hooksPath
-#   # 期望输出：scripts/git-hooks
+#   ① 读回配置（任何 shell 都能跑）
 #
-#   git push --dry-run origin main
-#   # 期望：被拒绝，打印 ❌ 并返回非 0     ← 这就是装好了
+#        git config --get core.hooksPath
+#        # 期望输出：scripts/git-hooks
+#
+#   ② 彻底验证（可选，Git Bash / macOS / Linux；让 git 自己去找并执行这个钩子）
+#
+#        echo "refs/heads/main 0 0 refs/heads/main 1" > _refs.txt
+#        git hook run --to-stdin=_refs.txt pre-push
+#        # 期望：打印 ❌ 并返回非 0     ← 这就是装好了
+#        # 用完删掉 _refs.txt（已在 .gitignore 里，不会进仓库）
+#
+#   ⚠️ 不要用 `git push --dry-run origin main` 来自检 —— 本机实测：
+#      dry-run 模式下 git **不会调用 pre-push 钩子**，
+#      而且工作区与远端一致时会直接打印 "Everything up-to-date" 跳过。
+#      用这条命令会得到"没被拦住"的假象，误判成没装好。
 #
 # ── 万一要临时绕过 ──────────────────────────────────────────────────────────
 #
