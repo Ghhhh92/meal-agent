@@ -45,9 +45,17 @@ python data/build/verify_dataset.py \
 
 # 1. 跑测试（W1 起有测试文件后）
 pytest -q
+
+# 2. 本机起 Mock API（验证接口形状 + 公网部署前的本机自测）
+python api/mock_server.py --host 127.0.0.1 --port 8000
+#   Windows 也可直接双击  scripts\run_mock.bat
+#   若提示找不到 Python（装了但没进 PATH）：set MEAL_AGENT_PYTHON=C:\path\to\python.exe
+# 另开一个终端：
+curl -s http://127.0.0.1:8000/healthz
+# 预期：{"status": "ok", "source": "mock", "model": "meal-agent"}
 ```
 
-不需要 `pip install` 就能跑 `verify_dataset.py` —— 它只依赖 Python 标准库（3.9+）。
+不需要 `pip install` 就能跑 `verify_dataset.py` 和 `mock_server.py` —— 两者都只用 Python 标准库（前者 3.9+，后者 3.11+）。
 
 ---
 
@@ -59,12 +67,12 @@ pytest -q
 | `solver/` | C | ★ 纯函数求解器。**只放 3 个文件**（`schema.py` / `scoring.py` / `compose.py`），**禁止 IO / HTTP / LLM / 数据加载** |
 | `retrieval/` | B | 召回 / RRF 融合 / 精排（**过滤不在这层**） |
 | `dialog/` | D | 意图路由 / 六类交互 / session / 约束栈套用（`constraint.py`）/ 多轮修改（`patch.py`） |
-| `api/` | D | OpenAI 兼容层 |
+| `api/` | D | OpenAI 兼容层。其中 `mock_server.py` = 零依赖 Mock 参考实现（A 维护，D 接上真实链路后替换；**接口形状以它为对照**） |
 | `gen/` | A + D | 生成层 + 模型适配器（本地 vLLM 主链路 / 云 API 备选降级） |
 | `verify/` | **C + E 双人审** | ★ 硬约束过滤（前置，在线关键路径）+ 生成后校验器。**前置与复查共用同一份匹配实现，禁止各写一份** |
 | `eval/` | E | 评测集 / 自动评分复刻器 / 回归流水线 |
 | `deploy/` | A | Dockerfile / entrypoint / bench |
-| `scripts/` | A | 协作工具（`git-hooks/pre-push`：禁止直推 main 的钩子，随仓库同步） |
+| `scripts/` | A | 协作工具（`git-hooks/pre-push`：禁止直推 main 的钩子，随仓库同步；`run_mock.bat`：双击启动本机 Mock） |
 | `data/raw/` | 只读 | ★ 原始数据，**任何人不得修改** |
 | `data/lexicons/` | B（+ C 共审） | 归一词典（食材归一主表 437 词条 / **过敏原归一 + 上位展开表**） |
 | `data/build/` | B | 清洗与核验脚本 |

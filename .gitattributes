@@ -23,6 +23,9 @@ Makefile      text eol=lf
 # 若被检出成 CRLF，sh 会报 "bad interpreter: No such file or directory" 而静默失效
 scripts/git-hooks/*   text eol=lf
 
+# Windows 批处理必须是 CRLF，否则 cmd.exe 在处理 goto/label 时可能出错
+*.bat   text eol=crlf
+
 # ── 二进制产物（冗余保护，.gitignore 已拦，此处防误提交）──────────────
 *.png   binary
 *.jpg   binary

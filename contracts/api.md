@@ -71,6 +71,17 @@ data: {"choices":[{"delta":{},"index":0,"finish_reason":"stop"}]}
 data: [DONE]
 ```
 
+> **⚠️ 首 token 计时口径（D 与 A 必须用同一套，否则数字没法对）**
+>
+> 首 token 一律以 **首个 `delta` 里含 `content` 的 chunk** 为准，**首帧空 `role` chunk 不计入**。
+>
+> 首帧发 `{"delta":{"role":"assistant"}}` 是 OpenAI 的既有行为，本契约保留它；但它只是"开始响应"信号，
+> 不是"开始出答案"。**把空 role 帧当首 token 计时等于抢跑**，会直接撞上项目已定的红线
+> （不采用空 role chunk 抢 TTFT），专家评审占比很高，不值得冒这个险。
+>
+> 实测参照（Mock，本机）：**首帧 15ms / 首个 content 帧 96ms**（配置等待 80ms）。
+> 两个数要分别记录，只报一个数会被问"到底是哪个"。
+
 ### 4.3 非流式响应
 
 ```json
