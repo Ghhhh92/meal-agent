@@ -5,48 +5,44 @@
 #   它被单方面改坏一次，B / C / D 三个人的代码同时挂。
 #   CODEOWNERS 让这件事在 GitHub 层面就不可能发生。
 #
-# ⚠️ 当前状态：仓库刚建，只有 1 个账号。以下全部暂由 @Ghhhh92 兜底。
-#    D1 站会确认各成员 GitHub 账号后，按下方角色表替换为真实账号。
+# ⚠️ 规则顺序很关键：GitHub 以「最后一条匹配的规则」为准。
+#    所以「通用目录」必须写在前面，需要多人共审的「具体文件」必须写在最后，
+#    否则会被通用规则覆盖掉（旧版本就是这样，schema.py 的保护实际上是失效的）。
 #
-# ── 角色 → 账号 映射（D1 站会填写）─────────────────────────────────────
+# ⚠️ 如果 GitHub 提示 unknown owner，说明该用户还没有写权限
+#    （邀请未接受）。先确认 5 人全部接受邀请。
+
+# ── 角色 → 账号 ─────────────────────────────────────────────────────────
 #   A  集成 / 部署    ：@Ghhhh92
-#   B  数据 / 检索    ：@TODO-B
-#   C  求解器 / 契约  ：@TODO-C
-#   D  会话 / 接口    ：@TODO-D
-#   E  评测 / 文档    ：@TODO-E
+#   B  数据 / 检索    ：@lucian-su
+#   C  求解器 / 契约  ：@maybebebee
+#   D  会话 / 接口    ：@brain898
+#   E  评测 / 文档    ：@amon0710
 # ───────────────────────────────────────────────────────────────────────
 
-# 默认兜底：任何人改动都需 A review（防止出现无人认领的文件）
-*                                      @Ghhhh92
+# ── 0. 默认兜底：无人认领的文件都需要 A review ─────────────────────────
+*                          @Ghhhh92
+
+# ── 1. 各角色独立负责的目录（通用规则，放前面）────────────────────────
+/deploy/                   @Ghhhh92
+/.github/                  @Ghhhh92
+/data/                     @lucian-su
+/retrieval/                @lucian-su
+/solver/                   @maybebebee
+/dialog/                   @brain898
+/api/                      @brain898
+/eval/                     @amon0710
+/docs/                     @amon0710
+README.md                  @amon0710
+
+# ── 2. 关键共享文件（必须多人共审，放最后以覆盖上面的通用规则）────────
 
 # ★ 契约文件：任何改动必须 C 和 D 同时 approve
-/contracts/                            @Ghhhh92
-/solver/schema.py                      @Ghhhh92
-/data/lexicons/                        @Ghhhh92
+/contracts/                @maybebebee @brain898
+/solver/schema.py          @maybebebee @brain898
+
+# ★ 归一词典：过敏原表做错就必然扣分，必须 B + C 共审
+/data/lexicons/            @lucian-su @maybebebee
 
 # ★ 校验器：C + E 共用同一份，禁止各写一份
-/verify/                               @Ghhhh92
-
-# 评测与门禁：E 拥有
-/eval/                                 @Ghhhh92
-
-# 部署与 CI：A 拥有
-/deploy/                               @Ghhhh92
-/.github/                              @Ghhhh92
-
-# 数据：B 拥有（原始数据只读，改清洗脚本需 B review）
-/data/                                 @Ghhhh92
-
-# 求解器：C 拥有
-/solver/                               @Ghhhh92
-
-# 检索：B 拥有
-/retrieval/                            @Ghhhh92
-
-# 会话与接口：D 拥有
-/dialog/                               @Ghhhh92
-/api/                                  @Ghhhh92
-
-# 文档：全员可改，E 兜底
-/docs/                                 @Ghhhh92
-README.md                              @Ghhhh92
+/verify/                   @maybebebee @amon0710
