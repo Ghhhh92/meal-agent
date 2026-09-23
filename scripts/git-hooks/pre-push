@@ -1,0 +1,65 @@
+#!/bin/sh
+# ============================================================================
+# pre-push 钩子：禁止直接 push 到 main（必须走分支 + PR）
+# ----------------------------------------------------------------------------
+# 为什么需要它：
+#   本仓库是 GitHub Free + 私有仓库，**开不了分支保护**
+#   （官方明文：私有仓库的分支保护与 rulesets 都需要 Pro）。
+#   所以在拿到学生包 Pro 之前，这条纪律只能靠本机钩子 + 站会抽查来兜。
+#
+# ── 安装方式（每人只做一次，必须做）─────────────────────────────────────────
+#
+#   cd 到仓库根目录，执行一条命令：
+#
+#       git config core.hooksPath scripts/git-hooks
+#
+#   为什么用 core.hooksPath 而不是 cp 到 .git/hooks/：
+#     1. 钩子文件留在仓库里 → 以后改钩子，队友 `git pull` 就自动同步，不用再 cp
+#     2. 一条命令在任何 shell（CMD / PowerShell / Git Bash）都能跑，
+#        新手不会卡在 "cp 不是内部或外部命令"
+#     3. 不需要 chmod（Windows 上 Git 不检查可执行位）
+#
+# ── 怎么确认装好了 ──────────────────────────────────────────────────────────
+#
+#   git config --get core.hooksPath
+#   # 期望输出：scripts/git-hooks
+#
+#   git push --dry-run origin main
+#   # 期望：被拒绝，打印 ❌ 并返回非 0     ← 这就是装好了
+#
+# ── 万一要临时绕过 ──────────────────────────────────────────────────────────
+#
+#   git push --no-verify
+#   —— 绕过之后必须在群里说明原因。
+#
+# ============================================================================
+
+# git 通过 stdin 传入待推送的 ref，每行格式：
+#   <local_ref> <local_sha> <remote_ref> <remote_sha>
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # 删除远端分支（local_ref 为 "(delete)"）不拦，那是另一回事
+    if [ "$local_ref" = "(delete)" ]; then
+        continue
+    fi
+
+    if [ "$remote_ref" = "refs/heads/main" ]; then
+        echo ""
+        echo "❌ 禁止直接 push 到 main。"
+        echo ""
+        echo "   本项目的规矩：所有改动走「分支 + PR」，main 必须始终能跑。"
+        echo ""
+        echo "   这样做："
+        echo "     git checkout -b feat/你的角色-做的事        # 1. 建分支"
+        echo "     git add . && git commit -m \"[角色] 说明\"     # 2. 提交"
+        echo "     git push -u origin feat/你的角色-做的事      # 3. 推分支"
+        echo "     # 4. 打开 GitHub，点 Compare & pull request"
+        echo ""
+        echo "   如果这次是紧急修复且已和 A 说好，可以临时绕过："
+        echo "     git push --no-verify"
+        echo "   —— 但绕过之后必须在群里说明原因。"
+        echo ""
+        exit 1
+    fi
+done
+
+exit 0

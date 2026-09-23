@@ -19,6 +19,10 @@ Makefile      text eol=lf
 .gitignore    text eol=lf
 .gitattributes text eol=lf
 
+# Git 钩子（无扩展名，靠 core.hooksPath 生效；结尾不能有 CR）
+# 若被检出成 CRLF，sh 会报 "bad interpreter: No such file or directory" 而静默失效
+scripts/git-hooks/*   text eol=lf
+
 # ── 二进制产物（冗余保护，.gitignore 已拦，此处防误提交）──────────────
 *.png   binary
 *.jpg   binary

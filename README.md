@@ -64,7 +64,7 @@ pytest -q
 | `verify/` | **C + E 双人审** | ★ 硬约束过滤（前置，在线关键路径）+ 生成后校验器。**前置与复查共用同一份匹配实现，禁止各写一份** |
 | `eval/` | E | 评测集 / 自动评分复刻器 / 回归流水线 |
 | `deploy/` | A | Dockerfile / entrypoint / bench |
-| `scripts/` | A | 协作工具（如 `pre-push.sh` 禁止直推 main 的钩子） |
+| `scripts/` | A | 协作工具（`git-hooks/pre-push`：禁止直推 main 的钩子，随仓库同步） |
 | `data/raw/` | 只读 | ★ 原始数据，**任何人不得修改** |
 | `data/lexicons/` | B（+ C 共审） | 归一词典（食材归一主表 437 词条 / **过敏原归一 + 上位展开表**） |
 | `data/build/` | B | 清洗与核验脚本 |
@@ -79,8 +79,9 @@ pytest -q
 - **分支**：简化 trunk-based。`main` 要求永远可运行；改动走 `feat/` `fix/` `chore/`，合并即删。
 - **PR**：至少 1 人 review + CI 绿。碰 `contracts/` / `solver/schema.py` → **C + D 双人 approve**；碰 `verify/` → **C + E 双人 approve**。
 - **禁止**直推 `main`；**禁止** `git push --force` 到 `main`。
-  **⚠️ 本仓库是 GitHub Free + 私有仓库，开不了分支保护**（官方明文：私有仓库需 Pro）→ 靠 `scripts/pre-push.sh` 钩子 + 站会抽查兜底：
-  `cp scripts/pre-push.sh .git/hooks/pre-push && chmod +x .git/hooks/pre-push`（每人都要各自装一次）。
+  **⚠️ 本仓库是 GitHub Free + 私有仓库，开不了分支保护**（官方明文：私有仓库需 Pro）→ 靠仓库内钩子 + 站会抽查兜底。**每人跑一次**：
+  `git config core.hooksPath scripts/git-hooks`
+  （自检：`git push --dry-run origin main` 应被拒绝。钩子在 `scripts/git-hooks/` 里受版本控制，以后改动 `git pull` 即生效。）
   想升级成机器强制 → 学生包免费拿 Pro（`education.github.com/pack`）。
 - **CI 硬红线**：W2 起，任何人提交导致「硬约束违规数」或「菜谱幻觉数」**出现非零增长**，CI 直接拒绝合并。
 
