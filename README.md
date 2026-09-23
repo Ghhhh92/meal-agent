@@ -56,27 +56,33 @@ pytest -q
 | 路径 | 归属 | 说明 |
 |---|---|---|
 | `contracts/` | **C + D 双人审** | ★ 契约文件。全队唯一真相源，改一次会让 B/C/D 同时挂 |
-| `solver/` | C | ★ 纯函数求解器。**禁止 IO / HTTP / LLM / 数据加载** |
-| `retrieval/` | B | 过滤 / 召回 / 融合 / 精排 |
-| `dialog/` | D | 意图路由 / 六类交互 / session |
+| `solver/` | C | ★ 纯函数求解器。**只放 3 个文件**（`schema.py` / `scoring.py` / `compose.py`），**禁止 IO / HTTP / LLM / 数据加载** |
+| `retrieval/` | B | 召回 / RRF 融合 / 精排（**过滤不在这层**） |
+| `dialog/` | D | 意图路由 / 六类交互 / session / 约束栈套用（`constraint.py`）/ 多轮修改（`patch.py`） |
 | `api/` | D | OpenAI 兼容层 |
-| `gen/` | A + D | 生成层 + 模型适配器（本地 vLLM / 云 API 双实现） |
-| `verify/` | **C + E 共用同一份** | ★ 校验器。禁止各写一份，否则自测口径 ≠ 裁判口径 |
+| `gen/` | A + D | 生成层 + 模型适配器（本地 vLLM 主链路 / 云 API 备选降级） |
+| `verify/` | **C + E 双人审** | ★ 硬约束过滤（前置，在线关键路径）+ 生成后校验器。**前置与复查共用同一份匹配实现，禁止各写一份** |
 | `eval/` | E | 评测集 / 自动评分复刻器 / 回归流水线 |
 | `deploy/` | A | Dockerfile / entrypoint / bench |
+| `scripts/` | A | 协作工具（如 `pre-push.sh` 禁止直推 main 的钩子） |
 | `data/raw/` | 只读 | ★ 原始数据，**任何人不得修改** |
-| `data/lexicons/` | B | 归一词典（含食材归一主表 437 词条） |
+| `data/lexicons/` | B（+ C 共审） | 归一词典（食材归一主表 437 词条 / **过敏原归一 + 上位展开表**） |
 | `data/build/` | B | 清洗与核验脚本 |
 | `docs/` | E | 设计文档、技术方案、PPT 大纲 |
+
+> **模块归属的判定依据是 `docs/膳食推荐Agent_架构与接口设计_v1.0.md` §3.2.1**，不是这份 README，也不是新手手册。三者冲突时以 §3.2.1 为准。
 
 ---
 
 ## 协作规则（摘要）
 
-- **分支**：简化 trunk-based。`main` 受保护永远可运行；改动走 `feat/` `fix/` `chore/`，合并即删。
-- **PR**：至少 1 人 review + CI 绿。碰 `contracts/` 或 `solver/schema.py` → **必须 C + D 双人 approve**。
+- **分支**：简化 trunk-based。`main` 要求永远可运行；改动走 `feat/` `fix/` `chore/`，合并即删。
+- **PR**：至少 1 人 review + CI 绿。碰 `contracts/` / `solver/schema.py` → **C + D 双人 approve**；碰 `verify/` → **C + E 双人 approve**。
 - **禁止**直推 `main`；**禁止** `git push --force` 到 `main`。
-- **CI 硬红线**：W2 起，任何人提交导致「硬约束违规数」或「菜谱幻觉数」上升，CI 直接拒绝合并。
+  **⚠️ 本仓库是 GitHub Free + 私有仓库，开不了分支保护**（官方明文：私有仓库需 Pro）→ 靠 `scripts/pre-push.sh` 钩子 + 站会抽查兜底：
+  `cp scripts/pre-push.sh .git/hooks/pre-push && chmod +x .git/hooks/pre-push`（每人都要各自装一次）。
+  想升级成机器强制 → 学生包免费拿 Pro（`education.github.com/pack`）。
+- **CI 硬红线**：W2 起，任何人提交导致「硬约束违规数」或「菜谱幻觉数」**出现非零增长**，CI 直接拒绝合并。
 
 完整规范见 [`docs/团队协作规范与环境准备_v1.0.md`](docs/团队协作规范与环境准备_v1.0.md)。
 
@@ -84,13 +90,15 @@ pytest -q
 
 ## 文档索引
 
+> **三份主文档的关系**：架构文档 = **技术真相源**（含 **§3.2.1 模块归属表**，分工问题以它为准）；协作规范 = **机制真相源**；新手手册 = **执行视图（派生）**。
+
 | 文档 | 内容 |
 |---|---|
-| **`docs/新手通关手册.md`** | ★★ **第一次参与的人从这里开始**：比赛要交什么 / 系统长什么样 / 五人任务表 / 三周时间线 / 第一天照着敲 / 术语表 |
+| **`docs/新手通关手册.md`** | ★★ **第一次参与的人从这里开始**（v1.1）：比赛要交什么 / 系统长什么样 / 五人任务表 / 三周时间线 / 第一天照着敲 / 术语表 / 变更记录 |
 | **`docs/D1任务卡.md`** | ★ **每天开工前读**：每人一张卡，含"做到什么算完成"的验收命令 |
-| `docs/膳食推荐Agent_架构与接口设计_v1.0.md` | 主干设计：架构 / 数据实况 / 检索 / 多轮交互 / 接口 / harness / 分工排期 |
+| `docs/膳食推荐Agent_架构与接口设计_v1.0.md` | 主干设计：架构 / 数据实况 / 检索 / 多轮交互 / 接口 / harness / 分工排期。**§3.2.1 模块归属表 = 分工的唯一依据** |
 | `contracts/constraint_stack.md` | ★ 约束栈 Schema 契约（全队唯一阻塞点） |
-| `docs/团队协作规范与环境准备_v1.0.md` | 仓库初始化 / 分支模型 / 技术选型 / D1 Checklist |
+| `docs/团队协作规范与环境准备_v1.0.md` | 仓库初始化 / 分支保护真相 / CODEOWNERS / CI 门禁 / 技术选型 |
 | `docs/初赛PPT大纲_v1.0.md` | 16 页大纲 + 长文档→PPT 裁剪映射表 |
 
 ---

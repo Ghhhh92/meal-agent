@@ -80,7 +80,7 @@ L1 接入与会话状态   →  L2 候选收窄  →  L3 方案裁定  →  L4 �
 
 重点讲 3 个模块的失败处理，体现工程完备性：
 
-- `retrieval/filter`：候选为空 → **不报错**，转受约束生成分支
+- `verify/hard_filter`（前置硬约束过滤）：候选为空 → **不报错**，转受约束生成分支
 - `gen/llm_client`：超时 → 模板直出（`degraded = true`）
 - `verify/*`：违规 → 最多一次局部修复；仍失败则输出并标记 `verify_passed = false`
 
