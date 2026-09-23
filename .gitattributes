@@ -12,6 +12,13 @@
 *.txt   text eol=lf
 *.sh    text eol=lf
 
+# 无扩展名的配置文件也要显式指定，否则会被 autocrlf 转换出多余 diff
+CODEOWNERS    text eol=lf
+Dockerfile    text eol=lf
+Makefile      text eol=lf
+.gitignore    text eol=lf
+.gitattributes text eol=lf
+
 # ── 二进制产物（冗余保护，.gitignore 已拦，此处防误提交）──────────────
 *.png   binary
 *.jpg   binary
