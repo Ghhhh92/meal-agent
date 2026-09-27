@@ -3,7 +3,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from verify_dataset import parse_ingredients_raw, normalize_ingredient
+from verify_dataset import normalize_ingredient, parse_ingredients_raw
 
 CSV_PATH = Path("data/raw/recipes_sample_2000.csv")
 OUTPUT_PATH = Path("data/lexicons/ingredient_dict.json")
@@ -100,9 +100,6 @@ for i, (name, count) in enumerate(
 ):
     target = ingredient_dict[name]
 
-    if target != name:
-        display = f"{name} -> {target}"
-    else:
-        display = name
+    display = f"{name} -> {target}" if target != name else name
 
     print(f"{i:>3}. {display:<24} {count:>4} 次")
