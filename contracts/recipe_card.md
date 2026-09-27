@@ -1,7 +1,7 @@
 # 契约：菜谱卡片 RecipeCard
 
 > **归属：B 主导定义，C 共审。** 改动需走 PR。
-> **状态：骨架待填。** B 在 D1 依据《架构与接口设计 v1.0》§4 填充并升为 FROZEN。
+> **状态：READY_FOR_REVIEW。** B 已完成字段口径和真实菜谱示例，待 C review 后升为 FROZEN。
 > 本文件在冻结前 **不得被 `solver/` 或 `verify/` import**，否则会出现"字段还在变、下游已经写死"的返工。
 
 ---
@@ -34,31 +34,44 @@
 
 ---
 
-## 3. 骨架示例（B 填充后替换本节）
+## 3. 真实菜谱卡片示例
+
+以下示例直接取自 `data/raw/recipes_sample_2000.csv` 第 1 条菜谱“秋梨膏”，不是人工编造。
 
 ```json
 {
-  "dish_id": "r0042",
-  "name": "蒜蓉粉丝蒸虾",
+  "dish_id": "r0001",
+  "name": "秋梨膏",
   "ingredients": [
-    {"segment": "主料", "name": "虾", "normalized": "虾", "amount": null, "amount_text": "适量"},
-    {"segment": "辅料", "name": "粉丝", "normalized": "粉丝", "amount": null, "amount_text": "适量"},
-    {"segment": "调料", "name": "蒸鱼豉油", "normalized": "蒸鱼豉油", "amount": 15, "amount_text": "1大勺"}
+    {"segment": "主料", "name": "梨肉", "normalized": "梨肉", "amount": 1000, "amount_text": "1000g"},
+    {"segment": null, "name": "红枣肉", "normalized": "红枣肉", "amount": 20, "amount_text": "20g"},
+    {"segment": null, "name": "冰糖", "normalized": "冰糖", "amount": 30, "amount_text": "30g"},
+    {"segment": null, "name": "罗汉果", "normalized": "罗汉果", "amount": 1, "amount_text": "1个"},
+    {"segment": null, "name": "川贝粉", "normalized": "川贝粉", "amount": 10, "amount_text": "10g"},
+    {"segment": null, "name": "姜丝", "normalized": "姜", "amount": 25, "amount_text": "25g"}
   ],
-  "steps": ["虾去虾线，摆入盘中。", "粉丝泡软铺底，大火蒸6分钟。", "淋蒸鱼豉油，浇热油。"],
-  "duration_min": 6,
-  "raw_label": ["中式", "海鲜", "晚餐", "快手菜"],
-  "meat_veg": "荤",
-  "temp": "热",
-  "cook_method": ["蒸"],
-  "role": "其他",
-  "allergens": ["甲壳类"],
-  "nutrition_tendency": {"钠": -1, "糖": 0, "嘌呤": -1, "脂": 0, "纤维": 1, "蛋白": 2}
+  "duration_min": 80,
+  "raw_label": ["下午茶", "晚餐", "地方风味", "甜", "儿童", "老人", "助眠"],
+  "meat_veg": "素",
+  "temp": "冷",
+  "cook_method": ["熬煮"],
+  "role": "甜点",
+  "allergens": [],
+  "nutrition_tendency": {
+    "钠": null,
+    "糖": null,
+    "嘌呤": null,
+    "脂": null,
+    "纤维": null,
+    "蛋白": null
+  }
 }
 ```
 
-> 注意示例中 `蒸鱼豉油` 虽含「鱼」字，**不得**据此判定荤或甲壳/鱼类过敏原 —— 它是调味料。
-> 这正是 `data/lexicons/` 里需要白名单的原因。
+说明：
+- `姜丝` 经 `ingredient_dict.json` 归一为 `姜`。
+- 主动烹饪时间按 10 + 30 + 10 + 30 = 80 分钟计算；冷藏 2 小时不计入。
+- 营养倾向规则尚未冻结，未覆盖字段暂用 `null`。
 
 ---
 
