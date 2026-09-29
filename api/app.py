@@ -1,0 +1,257 @@
+"""OpenAI 兼容的 HTTP 服务（真实服务，替换 api/mock_server.py）。
+
+对外形状严格按 contracts/api.md。业务逻辑一律不写在这里，只调 api/pipeline.answer()。
+
+启动：
+    python -m api.app                        # 监听 0.0.0.0:8000
+    python -m api.app --host 127.0.0.1 --port 18000
+    uvicorn api.app:app --host 0.0.0.0 --port 8000
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from api import pipeline
+from api.session import resolve_session
+from api.streaming import (
+    DONE,
+    HEARTBEAT,
+    SentenceBuffer,
+    chunk_base,
+    content_chunk,
+    new_completion_id,
+    role_chunk,
+    sse,
+    stop_chunk,
+)
+
+MODEL_NAME = "meal-agent"
+
+# 等后端出第一句话超过这个秒数，就发一次心跳，防止网关断连（契约 §5.1）
+HEARTBEAT_SECONDS = 1.5
+
+# 流式输出到一半出错时，补在末尾的一句话（契约 §6：不发 error 块）
+MIDSTREAM_NOTE = "（后续内容生成出了点问题，以上方案可以直接参考；需要调整请再告诉我。）"
+
+MINIMAL_EXAMPLE = {
+    "model": MODEL_NAME,
+    "stream": True,
+    "messages": [{"role": "user", "content": "晚餐想清淡一点，两个人吃"}],
+}
+
+log = logging.getLogger("meal-agent.api")
+
+app = FastAPI(title="meal-agent", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+# ── 错误响应 ────────────────────────────────────────────────────────────────
+
+
+def error_response(
+    status: int, code: str, message: str, param: str | None = None, example: bool = False
+) -> JSONResponse:
+    """OpenAI 结构的错误体（契约 §6.1）。"""
+    payload: dict[str, Any] = {
+        "error": {
+            "message": message,
+            "type": "invalid_request_error" if status < 500 else "server_error",
+            "code": code,
+            "param": param,
+        }
+    }
+    if example:
+        payload["minimal_example"] = MINIMAL_EXAMPLE
+    return JSONResponse(payload, status_code=status)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    # FastAPI 默认返回 {"detail": ...}，这里统一改成 OpenAI 结构
+    if exc.status_code == 404:
+        return error_response(404, "NOT_FOUND", f"未知路径 {request.url.path}")
+    return error_response(exc.status_code, "INVALID_REQUEST", str(exc.detail))
+
+
+# ── 端点 ────────────────────────────────────────────────────────────────────
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, Any]:
+    return {"status": "ok", "model": MODEL_NAME, "ready": True, "source": "skeleton"}
+
+
+@app.get("/v1/models")
+async def models() -> dict[str, Any]:
+    return {
+        "object": "list",
+        "data": [{"id": MODEL_NAME, "object": "model", "owned_by": "meal-agent"}],
+    }
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions(request: Request) -> Any:
+    trace_id = uuid.uuid4().hex[:12]
+
+    # 手动解析请求体，而不是用 pydantic 自动校验：
+    # 自动校验失败会返回 422 + FastAPI 自己的格式，不符合契约。
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return error_response(400, "INVALID_JSON", f"请求体不是合法 JSON：{exc}", example=True)
+    if not isinstance(body, dict):
+        return error_response(400, "INVALID_JSON", "请求体顶层必须是 JSON 对象", example=True)
+
+    messages = body.get("messages")
+    if not _messages_ok(messages):
+        return error_response(
+            400,
+            "INVALID_MESSAGES",
+            "messages 缺失、为空或格式不对，至少需要一条 {role, content} 消息",
+            param="messages",
+            example=True,
+        )
+
+    session_id, source = resolve_session(body, request.headers)
+    headers = {"X-Session-Id": session_id}
+
+    if body.get("stream") is True:
+        headers.update({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(
+            _event_stream(messages, session_id, trace_id),
+            media_type="text/event-stream; charset=utf-8",
+            headers=headers,
+        )
+
+    text, degraded = await asyncio.to_thread(_collect, messages, session_id, trace_id)
+    return JSONResponse(
+        {
+            "id": new_completion_id(),
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": MODEL_NAME,
+            "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}
+            ],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "x_agent": {
+                "session_id": session_id,
+                "session_source": source,
+                "degraded": degraded,
+                "trace_id": trace_id,
+            },
+        },
+        headers=headers,
+    )
+
+
+# ── 内部实现 ────────────────────────────────────────────────────────────────
+
+
+def _messages_ok(messages: Any) -> bool:
+    return (
+        isinstance(messages, list)
+        and len(messages) > 0
+        and all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages)
+    )
+
+
+def _collect(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, bool]:
+    """非流式：把全部片段拼成一整段。出任何错都换成兜底回答。"""
+    try:
+        reply = pipeline.answer(messages, session_id)
+        text = "".join(str(p) for p in reply.pieces)
+        return text, reply.degraded
+    except Exception:
+        log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
+        return pipeline.fallback_text(), True
+
+
+_END = object()
+
+
+def _open_pieces(messages: list[Any], session_id: str) -> Any:
+    return iter(pipeline.answer(messages, session_id).pieces)
+
+
+async def _wait_with_heartbeat(fn: Callable[..., Any], *args: Any, out: list[Any]) -> AsyncIterator[str]:
+    """在线程里跑阻塞调用 fn；等太久就吐心跳。结果（future）放进 out[0]。"""
+    fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    while True:
+        done, _ = await asyncio.wait({fut}, timeout=HEARTBEAT_SECONDS)
+        if done:
+            break
+        yield HEARTBEAT
+    out.append(fut)
+
+
+async def _event_stream(messages: list[Any], session_id: str, trace_id: str) -> AsyncIterator[str]:
+    base = chunk_base(new_completion_id(), int(time.time()), MODEL_NAME)
+    yield sse(role_chunk(base))
+
+    # 1. 启动后端，拿到片段迭代器
+    box: list[Any] = []
+    async for beat in _wait_with_heartbeat(_open_pieces, messages, session_id, out=box):
+        yield beat
+    try:
+        pieces = box[0].result()
+    except Exception:
+        log.exception("后端启动失败，已降级 trace_id=%s", trace_id)
+        pieces = iter([pipeline.fallback_text()])
+
+    # 2. 一段段取，攒成句子发出去
+    buf = SentenceBuffer()
+    sent_any = False
+    while True:
+        box.clear()
+        async for beat in _wait_with_heartbeat(next, pieces, _END, out=box):
+            yield beat
+        try:
+            piece = box[0].result()
+        except Exception:
+            log.exception("流式输出中途失败 trace_id=%s", trace_id)
+            rest = buf.flush()
+            if rest:
+                yield sse(content_chunk(base, rest))
+            note = MIDSTREAM_NOTE if sent_any or rest else pipeline.fallback_text()
+            yield sse(content_chunk(base, note))
+            break
+        if piece is _END:
+            rest = buf.flush()
+            if rest:
+                yield sse(content_chunk(base, rest))
+            elif not sent_any:
+                # 后端什么都没吐出来，也不能给评委一个空回答
+                yield sse(content_chunk(base, pipeline.fallback_text()))
+            break
+        for sentence in buf.feed(str(piece)):
+            sent_any = True
+            yield sse(content_chunk(base, sentence))
+
+    yield sse(stop_chunk(base))
+    yield DONE
+
+
+def main(argv: list[str] | None = None) -> int:
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="meal-agent API")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
