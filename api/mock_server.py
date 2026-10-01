@@ -44,6 +44,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .session_header import decode_session_header, encode_session_header
+else:
+    # 保留 python api/mock_server.py 的零依赖直接启动方式。
+    from session_header import decode_session_header, encode_session_header
+
 MODEL_NAME = "meal-agent"
 DEFAULT_HOST = os.environ.get("HOST", "0.0.0.0")
 DEFAULT_PORT = int(os.environ.get("PORT", "8000"))
@@ -123,7 +129,7 @@ def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:
 
     sid = headers.get("X-Session-Id")
     if isinstance(sid, str) and sid.strip():
-        return sid.strip(), "header.X-Session-Id"
+        return decode_session_header(sid.strip()), "header.X-Session-Id"
 
     sid = body.get("user")
     if isinstance(sid, str) and sid.strip():
@@ -310,7 +316,7 @@ class MockHandler(BaseHTTPRequestHandler):
                     ],
                     "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
                 },
-                extra_headers={"X-Session-Id": session_id},
+                extra_headers={"X-Session-Id": encode_session_header(session_id)},
             )
 
         elapsed_ms = (time.perf_counter() - started) * 1000
@@ -332,6 +338,9 @@ class MockHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             body = json.loads(raw.decode("utf-8"))
+            json.dumps(body, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("请求体包含无效 Unicode 字符") from exc
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(str(exc)) from exc
         if not isinstance(body, dict):
@@ -374,7 +383,7 @@ class MockHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         # 反代（nginx / 云厂商网关）默认会缓冲，会把"逐字输出"变成"一次性吐出"
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("X-Session-Id", session_id)
+        self.send_header("X-Session-Id", encode_session_header(session_id))
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
 

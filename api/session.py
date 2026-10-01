@@ -15,6 +15,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from api.session_header import decode_session_header
+
 SOURCE_BODY = "body.session_id"
 SOURCE_HEADER = "header.X-Session-Id"
 SOURCE_USER = "body.user"
@@ -31,7 +33,7 @@ def resolve_session(body: Mapping[str, Any], headers: Mapping[str, str]) -> tupl
 
     sid = _clean(_get_header(headers, "X-Session-Id"))
     if sid:
-        return sid, SOURCE_HEADER
+        return decode_session_header(sid), SOURCE_HEADER
 
     sid = _clean(body.get("user"))
     if sid:

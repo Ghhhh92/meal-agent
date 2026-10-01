@@ -23,6 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api import pipeline
 from api.session import resolve_session
+from api.session_header import encode_session_header
 from api.streaming import (
     DONE,
     HEARTBEAT,
@@ -106,6 +107,10 @@ async def chat_completions(request: Request) -> Any:
     # 自动校验失败会返回 422 + FastAPI 自己的格式，不符合契约。
     try:
         body = json.loads(await request.body() or b"{}")
+        # JSON 转义可携带孤立代理字符，必须在会话哈希和响应编码前拒绝。
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return error_response(400, "INVALID_JSON", "请求体包含无效 Unicode 字符", example=True)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return error_response(400, "INVALID_JSON", f"请求体不是合法 JSON：{exc}", example=True)
     if not isinstance(body, dict):
@@ -122,7 +127,7 @@ async def chat_completions(request: Request) -> Any:
         )
 
     session_id, source = resolve_session(body, request.headers)
-    headers = {"X-Session-Id": session_id}
+    headers = {"X-Session-Id": encode_session_header(session_id)}
 
     if body.get("stream") is True:
         headers.update({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -170,6 +175,9 @@ def _collect(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, 
     try:
         reply = pipeline.answer(messages, session_id)
         text = "".join(str(p) for p in reply.pieces)
+        if not text.strip():
+            log.warning("后端返回空内容，已降级 trace_id=%s", trace_id)
+            return pipeline.fallback_text(), True
         return text, reply.degraded
     except Exception:
         log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
@@ -210,7 +218,7 @@ async def _event_stream(messages: list[Any], session_id: str, trace_id: str) -> 
 
     # 2. 一段段取，攒成句子发出去
     buf = SentenceBuffer()
-    sent_any = False
+    sent_nonblank = False
     while True:
         box.clear()
         async for beat in _wait_with_heartbeat(next, pieces, _END, out=box):
@@ -222,19 +230,19 @@ async def _event_stream(messages: list[Any], session_id: str, trace_id: str) -> 
             rest = buf.flush()
             if rest:
                 yield sse(content_chunk(base, rest))
-            note = MIDSTREAM_NOTE if sent_any or rest else pipeline.fallback_text()
+            note = MIDSTREAM_NOTE if sent_nonblank or rest.strip() else pipeline.fallback_text()
             yield sse(content_chunk(base, note))
             break
         if piece is _END:
             rest = buf.flush()
             if rest:
                 yield sse(content_chunk(base, rest))
-            elif not sent_any:
-                # 后端什么都没吐出来，也不能给评委一个空回答
+            if not sent_nonblank and not rest.strip():
+                # 空串和纯空白都需要兜底；已发送的空白不算有效回答。
                 yield sse(content_chunk(base, pipeline.fallback_text()))
             break
         for sentence in buf.feed(str(piece)):
-            sent_any = True
+            sent_nonblank = sent_nonblank or bool(sentence.strip())
             yield sse(content_chunk(base, sentence))
 
     yield sse(stop_chunk(base))

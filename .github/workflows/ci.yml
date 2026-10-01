@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: 安装测试依赖
-        run: python3 -m pip install --upgrade pip pytest
+        run: python3 -m pip install --upgrade pip pytest 'fastapi~=0.115' 'httpx~=0.28'
       - name: 跑测试（无测试文件时跳过）
         run: |
           TESTS=$(git ls-files 'solver/tests/*.py' 'eval/test_*.py' 'verify/test_*.py' \
