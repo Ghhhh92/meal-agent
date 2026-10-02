@@ -477,6 +477,8 @@ gen/adapters/cloud_adapter.py  云 API（仅作为 A 测不出指标时的备选
 
 ## 7. 接口设计
 
+对外 HTTP 行为以 `contracts/api.md` 为准，内部完整约束栈以 `contracts/constraint_stack.md` 为准。下列补丁和重建规则是接入要求，不能据此认定 API 骨架已接入真实业务链路。
+
 ### 7.1 端点
 
 | 方法 | 路径 | 说明 |
@@ -484,8 +486,9 @@ gen/adapters/cloud_adapter.py  云 API（仅作为 A 测不出指标时的备选
 | POST | `/v1/chat/completions` | 主接口，支持 `stream: true/false` |
 | GET | `/v1/models` | 列出可用模型（OpenAI 规范要求） |
 | GET | `/healthz` | 存活探针（含模型与索引就绪状态） |
-| POST | `/v1/sessions` | 显式创建会话（可选） |
-| DELETE | `/v1/sessions/{id}` | 清除会话（可选） |
+| POST | `/session/reset` | 显式清空会话，W1 不实现，后续视需要再加 |
+
+W1 不实现 `POST /v1/sessions` 或 `DELETE /v1/sessions/{id}`。`/healthz` 的 `ready=false` 仍返回 HTTP 200。
 
 ### 7.2 Session 传递：四种方式全支持
 
@@ -500,11 +503,15 @@ gen/adapters/cloud_adapter.py  云 API（仅作为 A 测不出指标时的备选
 
 **无状态重建实现**：取最近 N 轮（N≤6）用户消息逐轮跑约束抽取累加；隐性会话键 `hash(system + 首条 user message)` 用于缓存重建结果。（v1.0 调整：此路径从"必须实现的关键路径"降为"兜底"，但仍要写——官方并未承诺一定传 session_id。）
 
+显式会话 ID 查不到或已存栈版本校验失败时保留该 ID，从消息重建，不返回会话 HTTP 错误。恢复硬约束须读取请求携带的全部用户历史消息，不能因最近 N 轮窗口丢掉更早的过敏、忌口；未携带的历史无法恢复。
+
+`x_agent.session_source` 记录 ID 来自 `body.session_id`、`header.X-Session-Id`、`body.user` 或哈希兜底 `rebuilt`。`meta.source_mode` 则按栈的建立方式填写：维护有效栈为 `explicit`，从消息恢复为 `rebuilt_from_messages`，仅以有效档案恢复基线为 `rebuilt_from_profile`。没有可恢复约束时以默认值及有效补丁建栈，使用 `explicit`。两者不得直接映射，应用补丁不改变重建来源。
+
 ### 7.3 请求体
 
 ```json
 {
-  "model": "meal-agent-v1",
+  "model": "meal-agent",
   "messages": [
     {"role": "system", "content": "..."},
     {"role": "user", "content": "帮我想顿晚饭。"},
@@ -517,24 +524,29 @@ gen/adapters/cloud_adapter.py  云 API（仅作为 A 测不出指标时的备选
   "max_tokens": 512,
   "session_id": "s-20260922-0001",
   "profile_id": 20,
-  "metadata": {
-    "people": 2,
-    "meal_slot": "晚餐",
-    "current_time": "2026-09-22T18:30:00+08:00"
+  "constraints": {
+    "structure": {"people": 2, "meal_slot": "晚餐"},
+    "hard": {"allergens": ["花生"]}
   }
 }
 ```
 
+`constraints` 是可选业务条件局部补丁，不是完整约束栈。接入层经会话层合并并补齐元信息、档案引用和字段来源，再验证完整模型后调用 solver。未提供字段保持原值；非硬约束列表可以用 `[]` 清空，字典按提供的键合并；硬约束列表只取并集，空列表不撤销。`null` 只适用于约定可空的业务叶子字段。允许写入的业务字段以 API 契约白名单为准，元信息、来源、历史和锁定状态由服务端维护。
+
+补丁优先于本轮自然语言的软偏好和可覆盖业务字段，不能自动撤销或放宽已有硬约束。明确撤销只能来自用户消息，由会话层记录来源后执行；有效补丁与硬约束冲突时保留已有硬约束并说明冲突。类型、未知字段或范围错误使整个补丁无效，在首个 SSE 帧前返回 `400 INVALID_CONSTRAINTS`，不部分应用、不写回本轮状态。
+
+`profile_id` 只接受 JSON 整数 1–50，布尔值、字符串、小数、越界值或实际不存在的编号均忽略。忽略无效值不清除已有有效绑定，更换档案不自动撤销历史硬约束；无有效绑定时使用无档案默认值。内部 `ProfileRef` 保持严格范围校验。
+
 ### 7.4 流式响应（SSE）
 
 ```
-data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent-v1","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent","choices":[{"index":0,"delta":{"role":"assistant"}}]}
 
-data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent-v1","choices":[{"index":0,"delta":{"content":"给您"},"finish_reason":null}]}
+data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent","choices":[{"index":0,"delta":{"content":"给您安排一顿两人晚餐。"}}]}
 
-data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent-v1","choices":[{"index":0,"delta":{"content":"安排一顿"},"finish_reason":null}]}
+data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent","choices":[{"index":0,"delta":{"content":"主菜是……"}}]}
 
-data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent-v1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+data: {"id":"chatcmpl-9f2a","object":"chat.completion.chunk","created":1758470400,"model":"meal-agent","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 ```
@@ -544,7 +556,7 @@ data: [DONE]
 1. **逐句 flush（非逐字）**：按标点/句子边界聚合后发送，减少 chunk 数、提升可读性，且能**显著提前"流式最后一段"的到达时间**——官方明确按"首 token + 流式最后一段"计时，这一条直接对应评分。
 2. **不采用空 role chunk 抢计时**。部分评测脚本以首个 chunk 计时，能拿到数字优势，但专家评审占 40% 且会检查链路，一旦被识别会直接损害技术可信度。合规优化见 §3.5。
 3. **心跳**：裁定阶段超 1.5s 时发 SSE 注释行（`: keep-alive`）。
-4. **中途失败**：先发已生成内容的 `finish_reason:"length"`，再发 `object:"error"` 终止块，最后 `data: [DONE]`，保证客户端不挂死。
+4. **中途失败**：追加降级说明，正常发送 `finish_reason:"stop"` 和 `data: [DONE]`，不发送 error 块。首块只带 `role`，首 token 以首个含 `content` 的块计时。
 
 ### 7.5 非流式响应
 
@@ -553,11 +565,13 @@ data: [DONE]
   "id": "chatcmpl-9f2a",
   "object": "chat.completion",
   "created": 1758470400,
-  "model": "meal-agent-v1",
+  "model": "meal-agent",
   "choices": [{"index": 0, "message": {"role": "assistant", "content": "..."}, "finish_reason": "stop"}],
   "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
   "x_agent": {
     "session_id": "s-20260922-0001",
+    "session_source": "body.session_id",
+    "trace_id": "a1b2c3d4e5f6",
     "intent": "constraint_append",
     "plan_version": 2,
     "degraded": false,
@@ -570,27 +584,37 @@ data: [DONE]
 
 `x_agent` 为扩展字段，**不破坏 OpenAI 兼容性**（客户端忽略未知字段），但为调试与评测提供可观测性。v1.0 新增 `generated_recipes`（本次用了几个库外生成的菜谱）与 `stream_end`（对应官方"流式最后一段"计时口径）。
 
+`usage` 恒为 0，不保证真实 token 数。W1 的 `x_agent` 可以只填 `session_id`、`session_source`、`degraded`、`trace_id`；其余观测字段后续补齐。
+
 ### 7.6 错误响应
 
 ```json
 {
   "error": {
-    "message": "会话不存在且无法从 messages 重建约束，请提供 session_id 或完整对话历史。",
+    "message": "messages 缺失或为空，至少需要一条消息",
     "type": "invalid_request_error",
-    "code": "SESSION_UNRESOLVABLE",
-    "param": "session_id"
+    "code": "INVALID_MESSAGES",
+    "param": "messages"
+  },
+  "minimal_example": {
+    "model": "meal-agent",
+    "stream": true,
+    "messages": [{"role": "user", "content": "晚餐想清淡一点，两个人吃"}]
   }
 }
 ```
 
 | code | HTTP | 触发条件 | 客户端应做什么 |
 |---|---|---|---|
-| `SESSION_UNRESOLVABLE` | 400 | 无 session 且 messages 不足 | 补传 session_id 或完整 messages |
-| `PROFILE_NOT_FOUND` | 404 | `profile_id` 越界 | 检查取值范围 |
+| `INVALID_JSON` | 400 | 非法 JSON 或顶层不是对象 | 修正请求体 |
+| `INVALID_MESSAGES` | 400 | `messages` 缺失、为空或格式不对 | 提供有效消息数组 |
+| `INVALID_CONSTRAINTS` | 400 | 结构化补丁格式、字段、类型或范围无效，或因补丁导致合并后模型校验失败 | 修正补丁，原状态未写回 |
+| `NOT_FOUND` | 404 | 未知路径 | 检查接口路径 |
 | `RATE_LIMITED` | 429 | 超并发上限 | 退避重试 |
-| `MODEL_UNAVAILABLE` | 503 | 模型未就绪 | 退避重试，检查 `/healthz` |
 
-**v1.0 变更**：原先的 `CONSTRAINT_CONFLICT_UNRESOLVABLE` 与 `LLM_TIMEOUT` **不再作为错误码返回** —— 它们都返回 **200 正常响应**，正文给出带标注的妥协方案 / 模板降级内容。因为对评分而言，"给出标注了取舍的答案"远优于"报错"。
+会话缺失、已存约束栈版本不匹配或内部模型校验失败均由接入层重建并验证，失败时返回 HTTP 200 安全降级并记录 `trace_id`。`SESSION_UNRESOLVABLE`、`PROFILE_NOT_FOUND`、`MODEL_UNAVAILABLE`、`CONSTRAINT_CONFLICT_UNRESOLVABLE`、`LLM_TIMEOUT` 不作为对外 HTTP 错误码返回。
+
+无法抽出约束时给带默认值的方案及修正入口；档案编号无效时忽略；模型未就绪或超时时模板降级。降级和冲突方案必须遵守已知硬约束，没有完整可行方案时说明冲突并给出可行部分或调整选项，不自动牺牲硬约束，也不输出未经验证的具体菜品。
 
 ---
 
@@ -788,6 +812,7 @@ data: [DONE]
 | **18** | **v1.0.1**：最小修改从 `solver/patch` 移到 **`dialog/patch`**；`solver/constraint` 移到 **`dialog/constraint`** | 约束栈的生命周期归会话层；C 的范围收窄为 3 个纯函数文件，避免技术担当成为瓶颈 |
 | **19** | **v1.0.1**：新增 **§3.2.1 模块归属表**，分工问题以它为准 | 消除"手册改了分工、架构文档没同步"造成的文档矛盾（这是 5 人协作的头号崩盘点） |
 | **20** | **v1.0.1**：演示视频责任明确为 **A + E**（A 提供在线服务与录屏环境，E 写脚本并剪辑） | 原文档只写 E，与实际执行不符 |
+| **21** | **2026-10-01 接口契约同步**：区分会话 ID 来源与栈来源，定义业务条件局部补丁、档案清洗和硬约束保护；无效补丁首帧前返回 `INVALID_CONSTRAINTS`，内部版本失败重建或 HTTP 200 降级；同步端点、SSE 结束和错误表 | API 契约 v0.9.1 与约束栈契约接入边界；实现待接入，共审待完成 |
 
 ---
 
@@ -888,4 +913,3 @@ python data/build/verify_dataset.py \
 | **拿到新数据集必须重跑** | 正式评测扩展用例后，先重跑脚本，再谈其他 |
 
 > **一句话纪律**：**PPT 上不允许出现跑不出来的数字。** 一旦被评委发现一个，整份材料的可信度都会连带受损。
-

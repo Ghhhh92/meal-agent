@@ -68,6 +68,8 @@ ConstraintStack
 | `created_at` | str | 是 | — | ISO8601 |
 | `updated_at` | str | 是 | — | ISO8601 |
 
+`meta.source_mode` 表示约束栈的建立方式，不表示 HTTP 会话 ID 的载体。`x_agent.session_source` 另行记录 `body.session_id`、`header.X-Session-Id`、`body.user` 或 `rebuilt`。传入显式 ID 但缓存丢失时，从消息恢复的栈仍使用 `rebuilt_from_messages`；有效档案作为唯一恢复基线时使用 `rebuilt_from_profile`。补入本轮结构化条件不改变重建来源。
+
 ### 3.2 `profile_ref`
 
 | 字段 | 类型 | 必填 | 默认 | 说明 |
@@ -76,6 +78,8 @@ ConstraintStack
 | `bound` | bool | 是 | false | 是否成功绑定 |
 | `fallback_used` | bool | 是 | true | 无档案时使用通用均衡档案，**生成层必须在回复中声明** |
 | `raw_fields_seen` | list[str] | 是 | [] | **实际见到的字段名**（如 `特殊人群`），用于别名容错审计 |
+
+HTTP 请求中的档案编号由接入层先检查 JSON 整数类型、1–50 范围和实际档案存在性，不接受布尔值、字符串或小数。无效编号忽略，不直接传给 `ProfileRef`，也不清除已有有效绑定；没有有效绑定时使用本表的无档案默认值。更换档案不自动撤销此前已知的硬约束。
 
 > **`raw_fields_seen` 为什么必须有**：题目文档写的是"慢性疾病"，实际 JSON 用的是 `特殊人群`。评测集的档案字段名可能与两者都不同。记录原始字段名，才能在一次跑崩时立刻定位是哪个别名没覆盖到。
 
@@ -231,7 +235,7 @@ ConstraintStack
 
 | `kind` | 含义 | 处置 |
 |---|---|---|
-| `hard_hard` | 两条硬约束互斥（如一人过敏花生、一人只能吃花生） | **禁止自动解**。输出最少妥协方案 + 明确让用户裁决 |
+| `hard_hard` | 两条硬约束互斥（如一人过敏花生、一人只能吃花生） | **禁止自动解或自动放宽硬约束**。说明冲突，给出不违反硬约束的可行部分或调整选项，明确让用户裁决 |
 | `hard_soft` | 硬约束压制软偏好 | 保留 hard，牺牲 soft，**必须 surface** |
 | `soft_soft` | 软偏好之间冲突（要辣 vs 清淡） | 按最新轮次覆盖，并 surface |
 | `resource` | 时间/人数导致不可行 | 放宽 soft（最多 3 级），surface 说明放宽了哪一级 |
@@ -382,11 +386,11 @@ ConstraintStack
 
 ## 6. 合法状态校验清单
 
-这是**求解器入口的断言**，同时被 E 的评分器复用（**必须是同一份代码，禁止各写一份**）。
+这是**求解器入口的断言**，同时被 E 的评分器复用（**必须是同一份代码，禁止各写一份**）。失败处理是内部行为，对外 HTTP 响应由接入层按 `contracts/api.md` 转换。
 
 | # | 校验项 | 失败处理 |
 |---|---|---|
-| 1 | `schema_version` 匹配当前版本 | 拒绝处理，返回 `SESSION_UNRESOLVABLE` |
+| 1 | `schema_version` 匹配当前版本 | 内部模型拒绝旧栈；接入层重建并验证，失败时返回 HTTP 200 安全降级，不返回 `SESSION_UNRESOLVABLE` HTTP 错误 |
 | 2 | `hard.allergens` 已归一 + 已展开，无同义重复 | 触发重新归一 |
 | 3 | `structure.people >= 1` | 兜底为 1 |
 | 4 | `role_plan` 求和 == `dish_count`（当 `dish_count` 非空） | 以 `role_plan` 为准修正 |
@@ -394,6 +398,15 @@ ConstraintStack
 | 6 | `plan_versions` 非空时，最后一项 `version == max(version)` | 拒绝写入，防版本错乱 |
 | 7 | **所有 `must_surface=true` 的 conflict 必须出现在生成文本中** | 触发一次局部修复（由 `verify/` 校验，这是"交互自然度"的机器判据） |
 | 8 | `provenance` 覆盖所有非默认值字段 | 缺失则记为 `unknown`，不阻断 |
+
+### 6.1 HTTP 补丁与内部完整模型的边界
+
+- 请求 `constraints` 是业务条件局部补丁，不是 `ConstraintStack` 快照。允许字段、空值、覆盖及冲突行为由 API 契约定义；请求不能写入 `meta`、`profile_ref`、历史方案、冲突、来源或 `hard.locked` 等服务端状态。
+- 接入层经会话层合并当前栈、有效档案、用户消息与补丁，补齐元信息和来源，归一化后验证完整模型；solver 保持 `extra="forbid"`、必需元信息和字段范围校验，不为适配 HTTP 补丁放松模型。
+- 硬约束默认只增不减，适用于 `hard.locked=false` 和 `true`。补丁里的空硬约束列表不清除已有项；临床条件只自动接受同方向加强，放宽或反向要求保留原约束并生成必须说明的冲突。
+- 只有用户消息中的明确撤销指令可以授权减少硬约束，由会话层定位被撤销项并记录来源。结构化补丁不能作为撤销依据，也不能以优先于自然语言为由移除历史或档案中的硬约束。
+- 调用方补丁无效时，在首个 SSE 帧前返回 `400 INVALID_CONSTRAINTS`，不部分应用、不写回本轮状态。有效条件之间的业务冲突返回 HTTP 200 并说明取舍，不视为补丁格式错误。
+- 已存栈版本错误、内部构造或校验失败不直接成为 HTTP 错误；不得只改版本字符串后继续使用旧栈。接入层重建并验证，仍失败时返回 HTTP 200 安全降级并记录 `trace_id`，不能输出未经硬约束验证的具体菜品。
 
 ---
 
