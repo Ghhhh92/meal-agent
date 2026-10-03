@@ -75,6 +75,8 @@ def test_expected_covers_all_official_turns():
         ("我还是想要原来的", B),
         ("换回去吧", B),
         ("刚才那个方案挺好的", B),
+        ("算了按刚才那样", B),
+        ("照原来的来", B),
         # 整桌否定
         ("这桌不行", N),
         ("这些都不喜欢", N),
@@ -87,6 +89,8 @@ def test_expected_covers_all_official_turns():
         ("换个清淡的", A),
         ("我这个人不喜欢辣", A),
         ("咸肉蒸蛋特别好吃，再加个汤", A),
+        ("按刚才说的，不要辣", A),
+        ("换一道清淡的", A),
     ],
 )
 def test_with_plan(message, expected):
@@ -101,6 +105,11 @@ def test_with_plan(message, expected):
         ("那道菜不想吃", "那道菜"),
         ("这个汤换一个", "这个汤"),
         ("换个汤", "汤"),
+        ("不要这道", "这道"),
+        ("不想吃那盘菜", "那盘菜"),
+        # 只要求换、没说哪道，由 dialog/patch 决定换哪道。
+        ("换一道", "一道"),
+        ("再换一个吧", "一道"),
     ],
 )
 def test_partial_replace_target(message, target):
@@ -127,7 +136,7 @@ def test_partial_replace_replacement(message, target, replacement):
 
 @pytest.mark.parametrize(
     "message",
-    ["还是按之前那个来吧", "这桌不行", "把那个汤换掉", "咸肉蒸蛋不要了"],
+    ["还是按之前那个来吧", "这桌不行", "把那个汤换掉", "咸肉蒸蛋不要了", "换一道", "算了按刚才那样"],
 )
 def test_no_plan_means_no_rollback_reject_replace(message):
     """还没出过方案时，无从回溯、否定或替换。"""

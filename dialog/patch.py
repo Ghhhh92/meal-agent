@@ -39,7 +39,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from dialog.router import Intent, Route
+from dialog.router import ANY_ONE, Intent, Route
 from solver.compose import compose_plan
 from solver.schema import (
     ConstraintStack,
@@ -383,7 +383,13 @@ def replace_slot(
     """局部替换。target 是要换掉的对象（菜名或「那个汤」），replacement 是用户点名要换成的菜。"""
     new = stack.model_copy(deep=True)
     current = _current(new)
-    slot = _locate(current.slots, target)
+    recent = _recent(new)
+    slot = _locate(current.slots, target, recent)
+    guessed = False
+    if slot is None and target == ANY_ONE and current.slots:
+        # 「换一道」只要求换、不指哪道，换最后一道并说明，比原样不动更接近用户要的。
+        # 「这道」是指代，指不到就不猜：猜错会把用户没否定的菜拉黑。
+        slot, guessed = current.slots[-1], True
     if slot is None:
         # 不反问、不阻塞（契约 §5.1）：方案照旧给出，留一句修正入口。
         return _unchanged(new, "没确定要换哪一道，方案先不动；说一下菜名就能换。")
@@ -398,6 +404,8 @@ def replace_slot(
     picked = next(s for s in slots if s.slot_id == slot.slot_id)
     if replacement and picked is not slot and not _same_dish(replacement, picked.dish_name):
         notes.append(f"菜谱库里没找到「{replacement}」，先换成了「{picked.dish_name}」。")
+    if guessed and picked is not slot:
+        notes.append(f"换掉的是「{slot.dish_name}」；想换别的，说一下菜名就行。")
     return _commit(new, current, slots, GlobalMetrics(), notes)
 
 
@@ -483,9 +491,19 @@ _ROLE_NAME_SUFFIX = {"汤羹": ("汤", "羹"), "主食": ("饭", "粥", "面")}
 _GENERIC = {"", "菜", "主菜", "素菜", "荤菜", "小菜", "饮品", "饮料"}
 
 
-def _locate(slots: Sequence[PlanSlot], target: str | None) -> PlanSlot | None:
-    """定位不到唯一槽位时返回 None，不猜。"""
-    core = _PRONOUN.sub("", (target or "").strip())
+def _locate(
+    slots: Sequence[PlanSlot], target: str | None, recent: PlanSlot | None = None
+) -> PlanSlot | None:
+    """定位不到唯一槽位时返回 None，不猜。
+
+    recent 是上一次唯一被换上的菜。「这道」「换一道」没点名时指它：
+    刚换上一道菜，用户接着说「不要这道」，说的就是这道。
+    """
+    raw = (target or "").strip()
+    core = _PRONOUN.sub("", raw)
+    pointing = raw == ANY_ONE or (_PRONOUN.match(raw) is not None and core in _GENERIC)
+    if recent is not None and pointing and any(s.slot_id == recent.slot_id for s in slots):
+        return recent
     if core in _KIND_ROLE:
         role = _KIND_ROLE[core]
         suffixes = _ROLE_NAME_SUFFIX.get(role, ())
@@ -634,6 +652,17 @@ def _commit(
     stack.plan_versions[-1].superseded_by = plan.version
     stack.plan_versions = [*stack.plan_versions, plan][-MAX_PLAN_VERSIONS:]
     return PatchResult(stack, plan, changed_slots=_diff(before.slots, slots), notes=tuple(notes))
+
+
+def _recent(stack: ConstraintStack) -> PlanSlot | None:
+    """最新一版相对上一版只换了一个槽位时，返回换上的那道菜。"""
+    if len(stack.plan_versions) < 2:
+        return None
+    prev, cur = stack.plan_versions[-2], stack.plan_versions[-1]
+    changed = _diff(prev.slots, cur.slots)
+    if len(changed) != 1:
+        return None
+    return next((s for s in cur.slots if s.slot_id == changed[0]), None)
 
 
 def _unchanged(stack: ConstraintStack, note: str) -> PatchResult:

@@ -187,6 +187,30 @@ def test_generic_target_works_when_plan_has_one_dish():
     assert _names(result.plan) == ["白灼虾"]
 
 
+def test_any_one_replaces_last_dish_and_says_which():
+    """「换一道」没说哪道：换最后一道，并告诉用户换的是哪道。"""
+    result = patch.replace_slot(_stack(), "一道", "换一道", Pool(POOL))
+
+    assert result.changed_slots == ("slot-3",)
+    assert _names(result.plan) == ["清蒸鲈鱼", "蒜蓉西兰花", "冬瓜排骨汤"]
+    assert result.notes == ("换掉的是「番茄蛋汤」；想换别的，说一下菜名就行。",)
+
+
+@pytest.mark.parametrize(("target", "utterance"), [("这道", "不要这道"), ("一道", "再换一道")])
+def test_pointer_refers_to_dish_just_swapped_in(target, utterance):
+    """刚换上一道菜，接着说「不要这道」「再换一道」，指的就是刚换上的那道。"""
+    first = patch.replace_slot(_stack(), "清蒸鲈鱼", "换掉清蒸鲈鱼", Pool(POOL))
+    second_turn = first.stack.model_copy(deep=True)
+    second_turn.meta.turn = 3
+
+    result = patch.replace_slot(second_turn, target, utterance, Pool(POOL))
+
+    assert result.changed_slots == ("slot-1",)
+    assert _names(result.plan) == ["清炒菜心", "蒜蓉西兰花", "番茄蛋汤"]
+    assert result.notes == ()
+    assert [e.target for e in result.stack.exclusions] == ["清蒸鲈鱼", "白灼虾"]
+
+
 def test_replace_skips_excluded_and_dishes_already_on_table():
     pool = Pool(
         {

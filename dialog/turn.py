@@ -1,0 +1,141 @@
+"""一轮对话怎么走：会话层每轮的总调度，api/pipeline 只调这里。
+
+    取到上一轮的栈（没有就新建，或从历史消息重放重建）
+    → router 判意图 → dialog/constraint 合并本句条件
+    → 还没有方案：solver 出第一版；已有方案：dialog/patch 只改受影响的槽位
+    → 返回新栈，由调用方存回会话存储
+
+候选菜和硬约束校验都从参数 Backend 传入：检索归 B（retrieval/），硬约束过滤与校验归 E（verify/）。
+本模块不自己筛菜：过敏原的过滤只能有一份实现（D1 任务卡 E1），写在这里就成了第二份。
+
+两条约定：
+
+    1. 不阻塞（契约 §5.1、D1 任务卡 D3①）：听不懂、没条件，也照默认值出完整方案。
+    2. 从历史消息重建时重放全部用户消息，而不是只取最近 6 轮：窗口外的过敏、忌口不能丢
+       （contracts/api.md §3）。重放走的是和在线完全相同的路径，所以重建出的方案版本也一致。
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from dialog import constraint, patch
+from dialog.router import Route, route
+from solver.compose import compose_plan
+from solver.schema import (
+    ConstraintStack,
+    PlanSlot,
+    PlanVersion,
+    RecipeCard,
+    ScoredRecipe,
+    SourceMode,
+)
+from solver.scoring import score_candidates
+
+# 当前约束栈下可选的全部菜：已经过硬约束过滤，顺序即检索给出的相关度顺序。
+CandidatePool = Callable[[ConstraintStack], Sequence[RecipeCard]]
+
+NO_DISH_NOTE = "菜谱库里暂时没有同时满足这些条件的菜，可以放宽一个条件再试试。"
+
+
+@dataclass(frozen=True)
+class Backend:
+    pool: CandidatePool
+    slot_check: patch.SlotCheck
+    recipes: patch.RecipeLookup
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    stack: ConstraintStack
+    route: Route
+    # 当前生效的方案。一道能用的菜都没有时为 None，notes 里会说明。
+    plan: PlanVersion | None
+    changed_slots: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+def advance(
+    stack: ConstraintStack | None,
+    utterance: str,
+    backend: Backend,
+    *,
+    session_id: str,
+    trace_id: str,
+    now: str,
+    profile_id: Any = None,
+    source_mode: SourceMode = "explicit",
+) -> TurnResult:
+    """走完一轮。stack 为 None 表示新会话；profile_id 和 source_mode 只在新建栈时用。"""
+    if stack is None:
+        stack = constraint.initial_stack(
+            profile_id, session_id=session_id, trace_id=trace_id, now=now, source_mode=source_mode
+        )
+        turn = stack.meta.turn
+    else:
+        turn = stack.meta.turn + 1
+
+    current = stack.plan_versions[-1].slots if stack.plan_versions else []
+    r = route(utterance, [s.dish_name for s in current])
+    after = constraint.update(stack, utterance, turn=turn, now=now)
+    after.meta.trace_id = trace_id
+
+    if not stack.plan_versions:
+        return _first_plan(after, r, backend)
+    result = patch.apply(r, stack, after, utterance, sources(backend))
+    return TurnResult(result.stack, r, result.plan, result.changed_slots, result.notes)
+
+
+def rebuild(
+    utterances: Sequence[str],
+    backend: Backend,
+    *,
+    session_id: str,
+    trace_id: str,
+    now: str,
+    profile_id: Any = None,
+) -> ConstraintStack | None:
+    """会话栈丢了（过期、重启、评测脚本不传会话 ID）时，按顺序重放历史用户消息重建。
+
+    utterances 只放本轮之前的用户消息；没有历史时返回 None，本轮按新会话处理。
+    """
+    stack: ConstraintStack | None = None
+    for text in utterances:
+        stack = advance(
+            stack,
+            text,
+            backend,
+            session_id=session_id,
+            trace_id=trace_id,
+            now=now,
+            profile_id=profile_id,
+            source_mode="rebuilt_from_messages",
+        ).stack
+    return stack
+
+
+def sources(backend: Backend) -> patch.Sources:
+    """把整桌候选池转成 dialog/patch 要的按槽位取候选。"""
+
+    def candidates(slot: PlanSlot, stack: ConstraintStack) -> list[ScoredRecipe]:
+        pool = list(backend.pool(stack))
+        # 换菜尽量换同一类：汤换汤、主食换主食。同类一道都没有时才放开。
+        same = [c for c in pool if c.role == slot.role]
+        return score_candidates(same or pool, stack)
+
+    return patch.Sources(candidates=candidates, slot_check=backend.slot_check, recipes=backend.recipes)
+
+
+def _first_plan(stack: ConstraintStack, r: Route, backend: Backend) -> TurnResult:
+    scored = score_candidates(list(backend.pool(stack)), stack)
+    meal = compose_plan(scored, stack, version=1)
+    if not meal.slots:
+        return TurnResult(stack, r, None, notes=(NO_DISH_NOTE,))
+    plan = PlanVersion(
+        version=1,
+        turn=stack.meta.turn,
+        slots=meal.slots,
+        global_metrics=meal.global_metrics,
+    )
+    stack.plan_versions = [plan]
+    return TurnResult(stack, r, plan, changed_slots=tuple(s.slot_id for s in plan.slots))

@@ -1,0 +1,125 @@
+"""dialog/turn.py 单测。候选池和硬约束校验用假后端注入，不依赖 retrieval / verify。"""
+
+from dialog import turn
+from dialog.router import Intent
+from solver.schema import RecipeCard
+
+NOW = "2026-10-02T12:00:00+08:00"
+
+CARDS = [
+    RecipeCard(dish_id="r1", name="清蒸鲈鱼", allergens=["鱼"]),
+    RecipeCard(dish_id="r2", name="蒜蓉西兰花"),
+    RecipeCard(dish_id="r3", name="番茄蛋汤", role="汤羹", allergens=["蛋"]),
+    RecipeCard(dish_id="r4", name="冬瓜排骨汤", role="汤羹"),
+    RecipeCard(dish_id="r5", name="紫菜豆腐汤", role="汤羹", allergens=["大豆"]),
+    RecipeCard(dish_id="r6", name="清炒菜心"),
+    RecipeCard(dish_id="r7", name="花生炖猪蹄", allergens=["花生"]),
+]
+BY_ID = {c.dish_id: c for c in CARDS}
+
+
+def _safe(card, stack):
+    return not set(card.allergens) & set(stack.hard.allergens)
+
+
+class FakeBackend:
+    """假的检索 + 硬约束过滤：只按过敏原剔除，顺序固定。真实实现由 B / E 提供。"""
+
+    def __init__(self, cards=CARDS):
+        self.cards = cards
+
+    def backend(self):
+        return turn.Backend(
+            pool=lambda stack: [c for c in self.cards if _safe(c, stack)],
+            slot_check=lambda slot, stack: _safe(BY_ID[slot.recipe_id], stack),
+            recipes=BY_ID.get,
+        )
+
+
+def _run(utterances, backend=None):
+    backend = backend or FakeBackend().backend()
+    stack, results = None, []
+    for text in utterances:
+        result = turn.advance(stack, text, backend, session_id="s-turn", trace_id="t", now=NOW)
+        stack = result.stack
+        results.append(result)
+    return results
+
+
+def _names(result):
+    return [s.dish_name for s in result.plan.slots]
+
+
+def test_first_turn_composes_plan_from_filtered_pool():
+    (r,) = _run(["我对花生过敏，两个人吃晚饭"])
+
+    assert r.route.intent is Intent.CONSTRAINT_APPEND
+    assert r.stack.meta.turn == 1
+    assert "花生" in r.stack.hard.allergens
+    assert len(r.plan.slots) == 3
+    assert "花生炖猪蹄" not in _names(r)
+    assert r.stack.plan_versions == [r.plan]
+
+
+def test_vague_first_turn_still_gives_full_plan():
+    """D1 任务卡 D3①：模糊追问不反问，照默认值出完整方案。"""
+    (r,) = _run(["今晚吃啥"])
+    assert r.route.intent is Intent.CLARIFY
+    assert len(r.plan.slots) == 3
+
+
+def test_acceptance_swap_reject_then_back():
+    """D1 任务卡 D2 验收：同一段对话里连续说「换一道」「不要这道」「算了按刚才那样」。"""
+    first, swap, reject, back = _run(["两个人吃晚饭", "换一道", "不要这道", "算了按刚才那样"])
+
+    assert _names(first) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤"]
+
+    # 换一道：没说哪道，换最后一道，同类优先，并说明换的是哪道。
+    assert swap.route.intent is Intent.PARTIAL_REPLACE
+    assert _names(swap) == ["清蒸鲈鱼", "蒜蓉西兰花", "冬瓜排骨汤"]
+    assert swap.changed_slots == ("slot-3",)
+    assert swap.notes == ("换掉的是「番茄蛋汤」；想换别的，说一下菜名就行。",)
+
+    # 不要这道：指刚换上的冬瓜排骨汤，不碰其他菜。
+    assert reject.route.intent is Intent.PARTIAL_REPLACE
+    assert _names(reject) == ["清蒸鲈鱼", "蒜蓉西兰花", "紫菜豆腐汤"]
+    assert reject.changed_slots == ("slot-3",)
+
+    # 算了按刚才那样：回到上一版，那之后拉黑的冬瓜排骨汤放出来。
+    assert back.route.intent is Intent.ROLLBACK
+    assert _names(back) == ["清蒸鲈鱼", "蒜蓉西兰花", "冬瓜排骨汤"]
+    assert [v.version for v in back.stack.plan_versions] == [1, 2, 3, 4]
+    assert [e.target for e in back.stack.exclusions] == ["番茄蛋汤"]
+    assert back.stack.meta.turn == 4
+
+
+def test_hard_constraint_added_later_replaces_violating_dish():
+    first, later = _run(["两个人吃晚饭", "我对鱼过敏"])
+    assert "清蒸鲈鱼" in _names(first)
+    assert "清蒸鲈鱼" not in _names(later)
+    assert later.changed_slots == ("slot-1",)
+
+
+def test_no_candidates_gives_note_instead_of_error():
+    backend = FakeBackend(cards=[]).backend()
+    (r,) = _run(["两个人吃晚饭"], backend)
+    assert r.plan is None
+    assert r.notes == (turn.NO_DISH_NOTE,)
+
+
+def test_rebuild_replays_history_to_same_state():
+    """无状态重建：重放历史得到的栈和逐轮在线得到的一致，只是来源标记不同。"""
+    history = ["我对鱼过敏，两个人吃晚饭", "换一道", "不要这道"]
+    online = _run(history)[-1].stack
+
+    rebuilt = turn.rebuild(
+        history, FakeBackend().backend(), session_id="s-turn", trace_id="t", now=NOW
+    )
+
+    assert rebuilt.meta.source_mode == "rebuilt_from_messages"
+    assert rebuilt.model_dump(exclude={"meta"}) == online.model_dump(exclude={"meta"})
+    assert rebuilt.meta.turn == online.meta.turn == 3
+
+
+def test_rebuild_without_history_returns_none():
+    assert turn.rebuild([], FakeBackend().backend(), session_id="s", trace_id="t", now=NOW) is None

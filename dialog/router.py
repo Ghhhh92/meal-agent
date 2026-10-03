@@ -76,6 +76,8 @@ _ROLLBACK = re.compile(
     rf"(还是|就)想?(按|用|要|选|回到)?{_EARLIER}"
     rf"|回到{_EARLIER}"
     r"|(换|改|退)回(去|来|到|之前|原来)"
+    # 「算了按刚才那样」。后面跟「说」的不算：「按刚才说的，不要辣」是重申条件，不是回到旧方案。
+    rf"|(按|照|用)着?{_EARLIER}(?!说|讲|提)"
     rf"|{_EARLIER}(那个|那套|那桌|那版|的)?(方案)?(挺好|更好|比较好|不错|好点)"
 )
 
@@ -107,6 +109,12 @@ _REPLACE_THIS = re.compile(
     rf"|(?P<target2>(这|那)个{_DISH_KIND}[^，,。]{{0,4}}?){_THIS_VERB}"
 )
 _REPLACE_KIND = re.compile(rf"(换|改)(一|个|一个)?(道|份|碗|盘)?{_DISH_KIND}")
+# 动词在前：「不要这道」「不想吃那盘」。
+_REPLACE_THIS_AFTER = re.compile(rf"{_THIS_VERB}(?P<target>(这|那)一?(道|份|盘|碗)(菜)?)")
+# 「换一道」「再换一个」：只要求换，没说换哪道，交给 dialog/patch 决定。
+# 必须到句尾：「换一道清淡的」带了条件，归约束追加，和「换个清淡的」一致。
+ANY_ONE = "一道"
+_REPLACE_ANY = re.compile(rf"换(一|个|一个)(道|份|盘|碗)?菜?{_CLAUSE_END}")
 # 不收单独的「别」：「特别」「区别」里也有它。
 _DISH_NEGATIVE = re.compile(r"换|不要|不想吃|不吃|去掉|删|别要|别做|别放|不喜欢|撤")
 
@@ -123,9 +131,14 @@ def _replace_target(text: str, plan_dishes: Sequence[str]) -> str | None:
     m = _REPLACE_THIS.search(text)
     if m:
         return m.group("target") or m.group("target2")
+    m = _REPLACE_THIS_AFTER.search(text)
+    if m:
+        return m.group("target")
     m = _REPLACE_KIND.search(text)
     if m:
         return m.group(4)
+    if _REPLACE_ANY.search(text):
+        return ANY_ONE
     return None
 
 
