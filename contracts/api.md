@@ -77,6 +77,14 @@
 
 从消息重建并补入档案或请求补丁后，仍记录 `rebuilt_from_messages`；从档案重建后应用补丁，仍记录 `rebuilt_from_profile`。各字段的具体来源另外写入 `provenance`。
 
+### 会话响应头编码
+
+`X-Session-Id` 回显当前会话标识，可在后续请求中原样作为同名请求头发送。
+普通可打印 ASCII 标识保持原样；含非 ASCII、控制字符或以保留前缀 `utf8:`
+开头的标识，使用 `utf8:` 加 UTF-8 百分号编码。服务端只在读取请求头时
+解码此格式，`body.session_id`、`body.user` 和非流式 `x_agent.session_id`
+仍使用原始业务值。客户端无需自行解码或哈希响应头。
+
 ---
 
 ## 4. 请求

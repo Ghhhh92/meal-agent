@@ -1,18 +1,14 @@
-"""HTTP 层测试。需要 fastapi + httpx；CI 没装时自动跳过，不会让 CI 变红。"""
+"""HTTP 层测试。CI 显式安装 fastapi + httpx，缺依赖时必须失败。"""
 
 import json
 import time
 
 import pytest
+from fastapi.testclient import TestClient
 
-pytest.importorskip("fastapi")
-pytest.importorskip("httpx")
-
-from fastapi.testclient import TestClient  # noqa: E402
-
-from api import app as app_module  # noqa: E402
-from api import pipeline  # noqa: E402
-from api.pipeline import Reply  # noqa: E402
+from api import app as app_module
+from api import pipeline
+from api.pipeline import Reply
 
 client = TestClient(app_module.app)
 
@@ -184,3 +180,92 @@ def test_heartbeat_when_backend_is_slow(monkeypatch):
     _, lines = _stream({"stream": True, "messages": MSGS})
     assert ": keep-alive" in lines
     assert _content(_data_chunks(lines)) == "好的。"
+
+
+@pytest.mark.parametrize("field", ["user", "session_id"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("session_id", ["小明", "会话一", "a\r\nX-Injected: yes", "utf8:literal", "\U0001f600"])
+def test_session_header_safe_and_reusable(monkeypatch, field, stream, session_id):
+    seen = []
+
+    def answer(messages, sid):
+        seen.append(sid)
+        return Reply(pieces=iter(["好的。 "]))
+
+    monkeypatch.setattr(pipeline, "answer", answer)
+    first = client.post(
+        "/v1/chat/completions", json={field: session_id, "stream": stream, "messages": MSGS}
+    )
+    assert first.status_code == 200
+    header = first.headers["X-Session-Id"]
+    assert header.isascii() and "\r" not in header and "\n" not in header
+    if stream:
+        assert first.text.rstrip().endswith("data: [DONE]")
+    else:
+        assert first.json()["x_agent"]["session_id"] == session_id
+    second = client.post(
+        "/v1/chat/completions", json={"messages": MSGS}, headers={"X-Session-Id": header}
+    )
+    assert second.status_code == 200
+    assert second.json()["x_agent"]["session_id"] == session_id
+    assert second.headers["X-Session-Id"] == header
+    assert seen == [session_id, session_id]
+
+
+@pytest.mark.parametrize("pieces", [[], [""], ["", ""], [" ", "\n", "\t"], [" " * 100], ["\u3000"]])
+def test_non_stream_empty_reply_is_never_blank(monkeypatch, pieces):
+    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=iter(pieces)))
+    response = client.post("/v1/chat/completions", json={"messages": MSGS})
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == pipeline.fallback_text()
+    assert response.json()["x_agent"]["degraded"] is True
+
+
+@pytest.mark.parametrize("pieces", [[" ", "\n", "\t"], [" " * 100], ["\u3000"]])
+@pytest.mark.parametrize("broken", [False, True])
+def test_stream_whitespace_reply_falls_back(monkeypatch, pieces, broken):
+    def generate():
+        yield from pieces
+        if broken:
+            raise RuntimeError("backend interrupted")
+
+    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=generate()))
+    _, lines = _stream({"stream": True, "messages": MSGS})
+    chunks = _data_chunks(lines)
+    assert _content(chunks).strip() == pipeline.fallback_text()
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    assert lines[-1] == "data: [DONE]"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_nonblank_reply_preserves_whitespace(monkeypatch, stream):
+    pieces = [" " * 50, "好的。", "\n\t"]
+    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=iter(pieces)))
+    response = client.post("/v1/chat/completions", json={"stream": stream, "messages": MSGS})
+    assert response.status_code == 200
+    if stream:
+        text = _content(_data_chunks(response.text.splitlines()))
+    else:
+        text = response.json()["choices"][0]["message"]["content"]
+        assert response.json()["x_agent"]["degraded"] is False
+    assert text == "".join(pieces)
+
+
+@pytest.mark.parametrize("field", ["user", "session_id", "messages"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("invalid", ["\ud800", "\udfff"])
+def test_invalid_unicode_returns_400_before_backend(monkeypatch, field, stream, invalid):
+    def unexpected_answer(*args):
+        pytest.fail("Invalid Unicode must be rejected before calling the backend")
+
+    monkeypatch.setattr(pipeline, "answer", unexpected_answer)
+    body = {"messages": MSGS, "stream": stream}
+    body[field] = [{"role": "user", "content": invalid}] if field == "messages" else invalid
+    response = client.post(
+        "/v1/chat/completions",
+        content=json.dumps(body).encode("ascii"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_JSON"
+    assert response.json()["error"]["type"] == "invalid_request_error"

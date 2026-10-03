@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 本机开发用（A 的 GPU 环境）；CI 只装 pytest + ruff，不装这些
+# GPU 依赖仅用于 A 的模型环境；接口测试依赖由 CI 单独安装。
 gpu = [
     "vllm",
     "FlagEmbedding",
@@ -33,6 +33,7 @@ gpu = [
 dev = [
     "pytest~=8.3",
     "ruff~=0.7",
+    "httpx~=0.28",
 ]
 
 [build-system]
