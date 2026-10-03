@@ -1,0 +1,9 @@
+{
+  "_说明": "特殊人群 → 临床约束 + 禁忌食材（契约 §4）。高血压、高血糖取自 contracts/constraint_stack.md §7.1；高尿酸按低嘌呤饮食的常规口径；孕妇、备孕、哺乳期按契约 §8 第 2 条须专业核对后再填，暂为空。全部待 B、C 复核。",
+  "高血压": { "clinical": { "sodium": "strict_low" }, "forbidden_ingredients": [] },
+  "高血糖": { "clinical": { "sugar": "low" }, "forbidden_ingredients": [] },
+  "高尿酸": { "clinical": { "purine": "low" }, "forbidden_ingredients": [] },
+  "孕妇": { "clinical": {}, "forbidden_ingredients": [] },
+  "备孕": { "clinical": {}, "forbidden_ingredients": [] },
+  "哺乳期": { "clinical": {}, "forbidden_ingredients": [] }
+}

@@ -1,25 +1,52 @@
 """API 层与后端流程之间的唯一接口。
 
 api/app.py 只调用这里的 answer()，不直接碰 dialog / retrieval / solver / verify / gen。
-现在是占位实现：返回固定方案。后端各模块就绪后，只替换 answer() 的内部，
-answer() 的签名和 Reply 的结构不变，api/app.py 一行都不用改。
+answer() 的签名和 Reply 的结构不变，后端怎么换，api/app.py 都不用改。
+
+每轮的流程（会话层 dialog/turn 负责中间三步）：
+
+    按会话 ID 取上一轮的约束栈 → 取不到或和本次消息对不上，就从历史消息重放重建
+    → 判意图、合并条件、出方案或最小修改 → 存回会话存储 → 拼成回答
+
+候选菜要靠 B 的检索和 E 的硬约束过滤，两边就绪前 BACKEND 为 None，
+answer() 继续返回骨架响应。不在这里临时写一份过敏原过滤顶上：那会成为第二份实现，
+和 verify/ 分叉（D1 任务卡 E1）。就绪后在启动时设置：
+
+    pipeline.BACKEND = turn.Backend(pool=..., slot_check=..., recipes=...)
 
 answer() 返回的 pieces 是「一段一段的文字」，将来对接大模型流式输出，
 API 层负责把它们攒成句子再发出去。
 """
 
+import logging
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from api.session import message_text
+from dialog import turn
+from dialog.session import SessionStore
+from solver.schema import ConstraintStack
+
+log = logging.getLogger(__name__)
 
 # 以下菜名均已核对，确实存在于 data/raw/recipes_sample_2000.csv。
 # 占位方案里不能出现库里没有的菜，否则 E 的存在性校验会判成幻觉。
 PLACEHOLDER_DISHES = ("咸肉蒸蛋", "蒸菜卷", "红糖姜枣茶")
 
-# 占位实现每次吐出的字数，用来模拟大模型逐段输出，让切句逻辑真正跑起来。
+# 每次吐出的字数，用来模拟大模型逐段输出，让切句逻辑真正跑起来。
 PLACEHOLDER_PIECE_CHARS = 4
+
+# 检索 + 硬约束过滤的真实实现。为 None 时走骨架响应，见模块说明。
+BACKEND: turn.Backend | None = None
+
+CORRECTION_HINT = "想调整口味、人数、忌口，或者换掉哪道菜，直接告诉我。"
+
+_store: SessionStore | None = None
 
 
 @dataclass
@@ -30,10 +57,85 @@ class Reply:
 
 
 def answer(messages: list[Any], session_id: str) -> Reply:
-    """给定对话记录和会话 ID，返回回答。
+    """给定对话记录和会话 ID，返回回答。"""
+    backend = BACKEND
+    if backend is None:
+        return _skeleton(messages)
 
-    TODO(D)：接入 dialog → hard_filter → retrieval → solver → verify → gen 真实链路。
+    users = _user_texts(messages)
+    utterance = users[-1] if users else ""
+    trace_id = uuid.uuid4().hex[:12]
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    store = _get_store()
+
+    stack = _load(store, session_id, history=len(users) - 1)
+    if stack is None:
+        stack = turn.rebuild(
+            users[:-1], backend, session_id=session_id, trace_id=trace_id, now=now
+        )
+    result = turn.advance(
+        stack, utterance, backend, session_id=session_id, trace_id=trace_id, now=now
+    )
+    store.save(session_id, {"user_turns": len(users), "stack": result.stack.model_dump(mode="json")})
+    text = render(result)
+    return Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
+
+
+def render(result: turn.TurnResult) -> str:
+    """把方案拼成给用户看的话。TODO(D)：W2 交给 gen/ 用大模型润色，菜名和说明必须原样保留。"""
+    stack = result.stack
+    lines: list[str] = []
+    if result.plan is not None:
+        people = stack.structure.people
+        slot = stack.structure.meal_slot
+        meal = "这顿饭" if slot == "未指定" else slot
+        if not result.changed_slots:
+            lead = "当前方案还是"
+        elif result.plan.version > 1:
+            lead = "已为您调整"
+        else:
+            lead = "为您安排"
+        lines.append(f"{lead}{people}人的{meal}：")
+        lines.extend(f"{i}. {s.dish_name}" for i, s in enumerate(result.plan.slots, start=1))
+    lines.extend(result.notes)
+    # 契约 §6：必须说给用户听的冲突。只说本轮新发现的，免得每轮重复。
+    lines.extend(
+        c.resolution_note
+        for c in stack.conflicts
+        if c.must_surface and c.detected_at_turn == stack.meta.turn
+    )
+    lines.append(CORRECTION_HINT)
+    return "\n".join(lines)
+
+
+def _load(store: SessionStore, session_id: str, history: int) -> ConstraintStack | None:
+    """取已存的约束栈。取不到、校验失败、或和本次请求的历史对不上时返回 None，由调用方重建。
+
+    「对不上」指存的栈处理过的用户消息条数不等于本次请求里的历史条数：
+    客户端重试同一轮、或换了一段对话却沿用同一个会话 ID。此时按本次消息重建，
+    结果和消息内容一致，不会把同一句话算两次。
     """
+    state = store.get(session_id)
+    if not state or state.get("user_turns") != history:
+        return None
+    try:
+        stack = ConstraintStack.model_validate(state.get("stack"))
+    except ValidationError:
+        log.warning("已存约束栈校验失败，改为从消息重建：%s", session_id, exc_info=True)
+        return None
+    # 契约 §3.1：取到有效会话栈、维护本轮增量时记 explicit。
+    stack.meta.source_mode = "explicit"
+    return stack
+
+
+def _get_store() -> SessionStore:
+    global _store
+    if _store is None:
+        _store = SessionStore()
+    return _store
+
+
+def _skeleton(messages: list[Any]) -> Reply:
     last_user = _last_user_text(messages)
     text = (
         "【骨架响应】系统尚未接入检索、过敏过滤与大模型，以下内容仅用于验证接口格式。\n"
@@ -55,6 +157,15 @@ def fallback_text() -> str:
         "一道蒸或炖的荤菜、一道清炒时蔬、一份汤或粥，口味以清淡为主。"
         "您可以再说一次需求，我会给出具体菜品。"
     )
+
+
+def _user_texts(messages: list[Any]) -> list[str]:
+    """按顺序取出全部用户消息。空消息也算一轮：它是用户实实在在发过的一条。"""
+    return [
+        message_text(item.get("content")).strip()
+        for item in messages
+        if isinstance(item, dict) and item.get("role") == "user"
+    ]
 
 
 def _last_user_text(messages: list[Any]) -> str:
