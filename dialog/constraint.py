@@ -159,7 +159,12 @@ def _profile_values(profile: Mapping[str, Any], kind: str) -> tuple[str, list[st
 
 
 def expand_allergens(raw: Iterable[str], data: Data | None = None) -> list[str]:
-    """过敏原归一 → 上位展开 → 去重排序（契约 §4.2）。词典里没有的原样保留，不丢。"""
+    """过敏原归一 → 上位展开 → 去重排序（契约 §4.2）。词典里没有的原样保留，不丢。
+
+    TODO(D)：这是过敏原归一的临时第二份实现。verify/allergen_match.py 交付后，
+    改为调用那边的归一函数并删掉这份。过敏原的归一和匹配只能有一份实现，
+    两份迟早分叉（D1 任务卡 E1）。
+    """
     data = data or load_data()
     atoms: set[str] = set()
     for item in raw:
