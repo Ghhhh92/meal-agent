@@ -129,6 +129,7 @@ def sources(backend: Backend) -> patch.Sources:
 def _first_plan(stack: ConstraintStack, r: Route, backend: Backend) -> TurnResult:
     scored = score_candidates(list(backend.pool(stack)), stack)
     meal = compose_plan(scored, stack, version=1)
+    stack.conflicts = meal.conflicts
     if not meal.slots:
         return TurnResult(stack, r, None, notes=(NO_DISH_NOTE,))
     plan = PlanVersion(

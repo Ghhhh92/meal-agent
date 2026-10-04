@@ -104,3 +104,14 @@ def test_no_candidates_still_answers(live, monkeypatch):
     text, _ = _say(_user([], "两个人吃晚饭"))
     assert text.startswith("菜谱库里暂时没有")
     assert text.endswith(pipeline.CORRECTION_HINT)
+
+
+def test_role_shortage_is_rendered_with_partial_plan(live, monkeypatch):
+    from solver.schema import RecipeCard
+
+    cards = [RecipeCard(dish_id="hot-only", name="清炒菜心", role="热菜")]
+    monkeypatch.setattr(pipeline, "BACKEND", FakeBackend(cards=cards).backend())
+    text, _ = _say(_user([], "两菜一汤"))
+    assert "清炒菜心" in text
+    assert "缺少热菜1道、汤羹1道" in text
+    assert "先提供已满足的部分方案" in text
