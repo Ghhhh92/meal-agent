@@ -33,7 +33,7 @@ ConflictResolution = Literal[
 ]
 MeatVeg = Literal["荤", "素", "不确定"]
 Temperature = Literal["冷", "热", "不确定"]
-RecipeRole = Literal["主食", "汤羹", "甜点", "凉菜", "其他"]
+RecipeRole = Literal["主食", "汤羹", "甜点", "凉菜", "热菜", "其他"]
 
 
 class ContractModel(BaseModel):

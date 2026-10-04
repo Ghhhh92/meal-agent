@@ -54,3 +54,13 @@ def test_schema_rejects_out_of_range_preferences() -> None:
 def test_schema_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         RecipeCard(dish_id="r0001", name="清蒸鱼", unexpected=True)
+
+
+def test_hot_dish_role_round_trips() -> None:
+    card = RecipeCard(dish_id="hot", name="清蒸鱼", role="热菜")
+    assert RecipeCard.model_validate_json(card.model_dump_json()) == card
+
+
+def test_unknown_recipe_role_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        RecipeCard(dish_id="hot", name="清蒸鱼", role="热盘")

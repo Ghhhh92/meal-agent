@@ -123,3 +123,19 @@ def test_rebuild_replays_history_to_same_state():
 
 def test_rebuild_without_history_returns_none():
     assert turn.rebuild([], FakeBackend().backend(), session_id="s", trace_id="t", now=NOW) is None
+
+
+def test_hot_slot_replacement_stays_in_hot_candidate_pool():
+    from solver.schema import PlanSlot
+
+    cards = [
+        RecipeCard(dish_id="cold", name="凉拌黄瓜", role="凉菜"),
+        RecipeCard(dish_id="hot", name="清炒菜心", role="热菜"),
+    ]
+    backend = FakeBackend(cards=cards).backend()
+    stack = _run(["晚饭"], backend)[0].stack
+    slot = PlanSlot(
+        slot_id="slot-hot", role="热菜", dish_name="旧热菜", recipe_id="old",
+        source="library", content_hash="old", servings=1,
+    )
+    assert [c.recipe.dish_id for c in turn.sources(backend).candidates(slot, stack)] == ["hot"]
