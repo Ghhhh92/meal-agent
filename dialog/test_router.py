@@ -47,12 +47,13 @@ EXPECTED = {
 
 
 def _official_turns():
+    # parametrize 只接受序列，传 generator 在新版 pytest 里会直接报错。
     cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))
-    for case in cases:
-        for i, message in enumerate(case["user_messages"]):
-            yield pytest.param(
-                message, i > 0, EXPECTED[case["id"]][i], id=f"id{case['id']}-turn{i + 1}"
-            )
+    return [
+        pytest.param(message, i > 0, EXPECTED[case["id"]][i], id=f"id{case['id']}-turn{i + 1}")
+        for case in cases
+        for i, message in enumerate(case["user_messages"])
+    ]
 
 
 @pytest.mark.parametrize(("message", "has_plan", "expected"), _official_turns())
