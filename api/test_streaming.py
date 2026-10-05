@@ -46,6 +46,17 @@ def test_buffer_same_result_as_whole_text():
     assert parts == split_sentences(text)
 
 
+def test_buffer_can_send_completed_sentence_without_waiting_for_next_piece():
+    buf = SentenceBuffer()
+    assert buf.feed("第一句") == []
+    assert buf.flush_complete() == ""
+    assert buf.feed("。\n") == []
+    assert buf.flush_complete() == "第一句。\n"
+    assert buf.feed("后续尚未生成完") == []
+    assert buf.flush_complete() == ""
+    assert buf.flush() == "后续尚未生成完"
+
+
 def test_chunk_shapes():
     base = chunk_base("chatcmpl-x", 1, "meal-agent")
     first = role_chunk(base)["choices"][0]["delta"]

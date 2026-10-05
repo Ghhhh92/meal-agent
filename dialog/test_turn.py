@@ -100,6 +100,53 @@ def test_hard_constraint_added_later_replaces_violating_dish():
     assert later.changed_slots == ("slot-1",)
 
 
+ONE_SOUP = [
+    RecipeCard(dish_id="h1", name="清蒸鲈鱼", role="热菜"),
+    RecipeCard(dish_id="h2", name="蒜蓉西兰花", role="热菜"),
+    RecipeCard(dish_id="s1", name="番茄蛋汤", role="汤羹", allergens=["鸡蛋"]),
+    RecipeCard(dish_id="h3", name="清炒菜心", role="热菜"),
+]
+
+
+def _backend(cards):
+    by_id = {c.dish_id: c for c in cards}
+    return turn.Backend(
+        pool=lambda stack: [c for c in cards if _safe(c, stack)],
+        slot_check=lambda slot, stack: _safe(by_id[slot.recipe_id], stack),
+        recipes=by_id.get,
+    )
+
+
+def test_replacement_never_crosses_to_another_role():
+    """换菜按角色精确匹配：唯一的汤被过敏原滤掉后，不拿热菜顶进「汤羹」槽位，去掉并说明。"""
+    first, later = _run(["两个人吃晚饭", "我对鸡蛋过敏"], _backend(ONE_SOUP))
+    assert _names(first) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤"]
+    assert _names(later) == ["清蒸鲈鱼", "蒜蓉西兰花"]
+    assert later.notes == ("「番茄蛋汤」不符合您新补充的要求，暂时没有合适的替换，先去掉了。",)
+
+
+def test_added_slot_without_role_plan_accepts_any_role():
+    """菜数增加又没有 role_plan 时，新槽位记为「其他」，不限角色，照样能补上热菜。"""
+    first, more = _run(["两个人吃晚饭", "来四道菜"], _backend(ONE_SOUP))
+    assert len(first.plan.slots) == 3
+    assert _names(more) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤", "清炒菜心"]
+
+
+def test_added_slot_takes_dish_role_and_can_be_replaced_later():
+    """补进「其他」槽位的菜记成自己的角色；之后它违反过敏原，照样能换成同角色的菜。"""
+    cards = [
+        RecipeCard(dish_id="h1", name="清蒸鲈鱼", role="热菜"),
+        RecipeCard(dish_id="h2", name="蒜蓉西兰花", role="热菜"),
+        RecipeCard(dish_id="s1", name="番茄蛋汤", role="汤羹"),
+        RecipeCard(dish_id="h3", name="花生炒菜心", role="热菜", allergens=["花生"]),
+        RecipeCard(dish_id="h4", name="清炒豆苗", role="热菜"),
+    ]
+    _, more, later = _run(["两个人吃晚饭", "来四道菜", "我对花生过敏"], _backend(cards))
+    assert more.plan.slots[-1].dish_name == "花生炒菜心"
+    assert more.plan.slots[-1].role == "热菜"
+    assert _names(later) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤", "清炒豆苗"]
+
+
 def test_no_candidates_gives_note_instead_of_error():
     backend = FakeBackend(cards=[]).backend()
     (r,) = _run(["两个人吃晚饭"], backend)

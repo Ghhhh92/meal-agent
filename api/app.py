@@ -27,6 +27,7 @@ from api.session_header import encode_session_header
 from api.streaming import (
     DONE,
     HEARTBEAT,
+    MIDSTREAM_NOTE,
     SentenceBuffer,
     chunk_base,
     content_chunk,
@@ -40,9 +41,6 @@ MODEL_NAME = "meal-agent"
 
 # 等后端出第一句话超过这个秒数，就发一次心跳，防止网关断连（契约 §5.1）
 HEARTBEAT_SECONDS = 1.5
-
-# 流式输出到一半出错时，补在末尾的一句话（契约 §6：不发 error 块）
-MIDSTREAM_NOTE = "（后续内容生成出了点问题，以上方案可以直接参考；需要调整请再告诉我。）"
 
 MINIMAL_EXAMPLE = {
     "model": MODEL_NAME,
@@ -137,7 +135,7 @@ async def chat_completions(request: Request) -> Any:
             headers=headers,
         )
 
-    text, degraded = await asyncio.to_thread(_collect, messages, session_id, trace_id)
+    text, degraded = await asyncio.to_thread(pipeline.answer_text, messages, session_id, trace_id)
     return JSONResponse(
         {
             "id": new_completion_id(),
@@ -168,20 +166,6 @@ def _messages_ok(messages: Any) -> bool:
         and len(messages) > 0
         and all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages)
     )
-
-
-def _collect(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, bool]:
-    """非流式：把全部片段拼成一整段。出任何错都换成兜底回答。"""
-    try:
-        reply = pipeline.answer(messages, session_id)
-        text = "".join(str(p) for p in reply.pieces)
-        if not text.strip():
-            log.warning("后端返回空内容，已降级 trace_id=%s", trace_id)
-            return pipeline.fallback_text(), True
-        return text, reply.degraded
-    except Exception:
-        log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
-        return pipeline.fallback_text(), True
 
 
 _END = object()

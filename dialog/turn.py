@@ -119,9 +119,12 @@ def sources(backend: Backend) -> patch.Sources:
 
     def candidates(slot: PlanSlot, stack: ConstraintStack) -> list[ScoredRecipe]:
         pool = list(backend.pool(stack))
-        # 换菜尽量换同一类：汤换汤、主食换主食。同类一道都没有时才放开。
-        same = [c for c in pool if c.role == slot.role]
-        return score_candidates(same or pool, stack)
+        # 换菜按角色精确匹配（contracts/recipe_card.md）：汤换汤、热菜换热菜。同类一道都没有就换不成，
+        # 不拿别的角色顶上：原菜违反硬约束就去掉，否则保留原菜，两种都由 patch 说明。
+        # 例外：菜数增加又没有 role_plan 时，patch 新开的空槽位记为「其他」，表示不限角色。
+        if slot.recipe_id or slot.role != "其他":
+            pool = [c for c in pool if c.role == slot.role]
+        return score_candidates(pool, stack)
 
     return patch.Sources(candidates=candidates, slot_check=backend.slot_check, recipes=backend.recipes)
 

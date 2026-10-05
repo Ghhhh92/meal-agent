@@ -6,6 +6,7 @@
 import pytest
 
 from api import pipeline
+from api.session import rebuild_session_id
 from dialog.session import SessionStore
 from dialog.test_turn import FakeBackend
 
@@ -115,3 +116,38 @@ def test_role_shortage_is_rendered_with_partial_plan(live, monkeypatch):
     assert "清炒菜心" in text
     assert "缺少热菜1道、汤羹1道" in text
     assert "先提供已满足的部分方案" in text
+
+
+@pytest.mark.parametrize("rebuilt_id", [False, True])
+def test_interleaved_histories_do_not_share_constraints(live, rebuilt_id):
+    opening = "两个人吃晚饭"
+    a = _user(_user([], opening), "我对鱼过敏")
+    b = _user(_user([], opening), "想吃清淡点")
+    sid = rebuild_session_id(a) if rebuilt_id else "shared-id"
+    assert "清蒸鲈鱼" not in _say(a, sid)[0]
+    _say(b, sid)
+    assert "清蒸鲈鱼" not in _say(_user(a, "换一道"), sid)[0]
+    assert "鱼" in pipeline._store.get(sid)["stack"]["hard"]["allergens"]
+
+
+def test_matching_history_still_uses_cached_stack(live, monkeypatch):
+    h = _user([], "我对鱼过敏，两个人吃晚饭")
+    _say(h)
+
+    def no_rebuild(*args, **kwargs):
+        pytest.fail("相同历史应该命中缓存")
+
+    monkeypatch.setattr(pipeline.turn, "rebuild", no_rebuild)
+    assert "清蒸鲈鱼" not in _say(_user(h, "换一道"))[0]
+
+
+def test_cache_without_history_fingerprint_is_rebuilt(live):
+    h = _user([], "我对鱼过敏，两个人吃晚饭")
+    _say(h)
+    state = pipeline._store.get("s-1")
+    state.pop("history_fingerprint", None)
+    # 模拟更新前的缓存，内容属于另一段同轮数的对话。
+    state["stack"]["hard"]["allergens"] = []
+    pipeline._store.save("s-1", state)
+    assert "清蒸鲈鱼" not in _say(_user(h, "换一道"))[0]
+    assert "鱼" in pipeline._store.get("s-1")["stack"]["hard"]["allergens"]

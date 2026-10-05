@@ -1,4 +1,4 @@
-"""dialog/constraint.py 单测。词典和档案读仓库里的真实数据；接 reflow 的部分候选用假数据注入。"""
+"""dialog/constraint 单测。词典和档案读仓库里的真实数据；接 reflow 的部分候选用假数据注入。"""
 
 import dataclasses
 import json
