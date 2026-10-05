@@ -27,6 +27,7 @@ from api.session_header import encode_session_header
 from api.streaming import (
     DONE,
     HEARTBEAT,
+    MIDSTREAM_NOTE,
     SentenceBuffer,
     chunk_base,
     content_chunk,
@@ -40,9 +41,6 @@ MODEL_NAME = "meal-agent"
 
 # 等后端出第一句话超过这个秒数，就发一次心跳，防止网关断连（契约 §5.1）
 HEARTBEAT_SECONDS = 1.5
-
-# 流式输出到一半出错时，补在末尾的一句话（契约 §6：不发 error 块）
-MIDSTREAM_NOTE = "（后续内容生成出了点问题，以上方案可以直接参考；需要调整请再告诉我。）"
 
 MINIMAL_EXAMPLE = {
     "model": MODEL_NAME,

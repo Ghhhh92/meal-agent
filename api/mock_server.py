@@ -10,7 +10,7 @@
     是  —— 接口形状的参考实现。SSE 分块结构、Session 四条路径、错误降级
            全部按 contracts/api.md 实现。D 接真实链路时直接照这个形状来，
            不要另发明一套。
-    不是 —— 另一套出答案的逻辑。回答内容一律由 api/pipeline.answer_text() 给出，
+    不是 —— 另一套出答案的逻辑。回答内容一律由 api/pipeline 给出，
            与 api/app.py 同一条后端路径。Mock 自己不编菜名：编出来的推荐不过
            过敏过滤，评测说「我海鲜过敏」照样会推海鲜。
            pipeline.BACKEND 未接上时，回答是 pipeline 的骨架响应。
@@ -26,11 +26,11 @@
     # 环境变量方式（云服务器上更省事）
     HOST=0.0.0.0 PORT=8000 python api/mock_server.py
 
-可调参数（环境变量，都是毫秒）
+可调参数（环境变量）
     MOCK_FIRST_TOKEN_MS   首 token 前的等待时长，默认 80。
                           A 用它验证 TTFT 埋点是否真的在计时。
     MOCK_CHUNK_MS         每个流式分块之间的间隔，默认 25。
-    MOCK_CHARS_PER_CHUNK  每个分块包含几个字符，默认 4。
+    流式内容按句切块，等待后端时每 1.5 秒发送心跳。
 """
 
 import argparse
@@ -42,12 +42,15 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Empty, Full, Queue
+from threading import Event, Thread
 from typing import Any
 
 if __package__:
     from . import pipeline
     from .session import rebuild_session_id
     from .session_header import decode_session_header, encode_session_header
+    from .streaming import HEARTBEAT, MIDSTREAM_NOTE, SentenceBuffer
 else:
     # 保留 python api/mock_server.py 的直接启动方式：
     # 把仓库根目录放进 sys.path，复用 api/ 下的会话规则和后端链路，不另写一份。
@@ -55,6 +58,7 @@ else:
     from api import pipeline
     from api.session import rebuild_session_id
     from api.session_header import decode_session_header, encode_session_header
+    from api.streaming import HEARTBEAT, MIDSTREAM_NOTE, SentenceBuffer
 
 MODEL_NAME = "meal-agent"
 DEFAULT_HOST = os.environ.get("HOST", "0.0.0.0")
@@ -62,7 +66,9 @@ DEFAULT_PORT = int(os.environ.get("PORT", "8000"))
 
 FIRST_TOKEN_MS = int(os.environ.get("MOCK_FIRST_TOKEN_MS", "80"))
 CHUNK_MS = int(os.environ.get("MOCK_CHUNK_MS", "25"))
-CHARS_PER_CHUNK = max(1, int(os.environ.get("MOCK_CHARS_PER_CHUNK", "4")))
+HEARTBEAT_SECONDS = 1.5
+
+log = logging.getLogger(__name__)
 
 
 def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:
@@ -90,9 +96,44 @@ def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:
     return rebuild_session_id(body.get("messages")), "messages 无状态重建"
 
 
-def chunk_text(text: str, size: int) -> list[str]:
-    """按固定字符数切分，模拟逐字往外蹦的效果。"""
-    return [text[i : i + size] for i in range(0, len(text), size)]
+def _produce_stream(
+    messages: list[Any], session_id: str, trace_id: str,
+    events: Queue[tuple[str, Any]], stopped: Event,
+) -> None:
+    """阻塞后端在工作线程里运行；有界队列限制预取，对端断开后停止取片段。"""
+    def send(kind: str, value: Any) -> bool:
+        while not stopped.is_set():
+            try:
+                events.put((kind, value), timeout=0.1)
+                return True
+            except Full:
+                continue
+        return False
+
+    pieces = None
+    try:
+        if stopped.is_set():
+            return
+        reply = pipeline.answer(messages, session_id)
+        pieces = iter(reply.pieces)
+        while not stopped.is_set():
+            try:
+                piece = next(pieces)
+            except StopIteration:
+                send("done", reply.degraded)
+                return
+            if not send("piece", str(piece)):
+                return
+    except Exception:
+        log.exception("流式后端处理失败 trace_id=%s", trace_id)
+        send("error", None)
+    finally:
+        close = getattr(pieces, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                log.exception("流式后端关闭失败 trace_id=%s", trace_id)
 
 
 def sse_event(payload: dict[str, Any]) -> bytes:
@@ -182,12 +223,11 @@ class MockHandler(BaseHTTPRequestHandler):
 
         session_id, source = resolve_session(body, self.headers)
 
-        # 契约红线：内部异常也不许返回裸 5xx。answer_text 出错或空回答时给兜底回答。
-        reply, degraded = pipeline.answer_text(messages, session_id, trace_id)
-
         if bool(body.get("stream")):
-            self._send_stream(reply, session_id, trace_id)
+            degraded = self._send_stream(messages, session_id, trace_id)
         else:
+            # 非流式收集整段；流式直接消费片段，不能在发送 SSE 前等完整回答。
+            reply, degraded = pipeline.answer_text(messages, session_id, trace_id)
             self._send_json(
                 200,
                 {
@@ -257,7 +297,7 @@ class MockHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n" % len(payload) + payload + b"\r\n")
         self.wfile.flush()
 
-    def _send_stream(self, reply: str, session_id: str, trace_id: str) -> None:
+    def _send_stream(self, messages: list[Any], session_id: str, trace_id: str) -> bool:
         """SSE 流式响应。分块结构与 contracts/api.md §4.2 完全一致。"""
         completion_id = f"chatcmpl-mock-{trace_id}"
         base = {
@@ -277,16 +317,56 @@ class MockHandler(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
 
+        events: Queue[tuple[str, Any]] = Queue(maxsize=1)
+        stopped = Event()
+        worker = Thread(
+            target=_produce_stream,
+            args=(messages, session_id, trace_id, events, stopped),
+            daemon=True,
+        )
+        buf = SentenceBuffer()
+        sent_nonblank = False
+        degraded = False
+
+        def content(text: str) -> None:
+            nonlocal sent_nonblank
+            sent_nonblank = sent_nonblank or bool(text.strip())
+            payload = {**base, "choices": [{"index": 0, "delta": {"content": text}}]}
+            self._write_chunk(sse_event(payload))
+            time.sleep(CHUNK_MS / 1000)
+
         try:
             # 首块只给 role，与契约示例一致
             first = {**base, "choices": [{"index": 0, "delta": {"role": "assistant"}}]}
             self._write_chunk(sse_event(first))
+            worker.start()
             time.sleep(FIRST_TOKEN_MS / 1000)
 
-            for piece in chunk_text(reply, CHARS_PER_CHUNK):
-                payload = {**base, "choices": [{"index": 0, "delta": {"content": piece}}]}
-                self._write_chunk(sse_event(payload))
-                time.sleep(CHUNK_MS / 1000)
+            while True:
+                try:
+                    kind, value = events.get(timeout=HEARTBEAT_SECONDS)
+                except Empty:
+                    self._write_chunk(HEARTBEAT.encode("utf-8"))
+                    continue
+                if kind == "piece":
+                    for sentence in buf.feed(value):
+                        content(sentence)
+                    complete = buf.flush_complete()
+                    if complete:
+                        content(complete)
+                    continue
+                rest = buf.flush()
+                if rest:
+                    content(rest)
+                if kind == "error":
+                    degraded = True
+                    content(MIDSTREAM_NOTE if sent_nonblank else pipeline.fallback_text())
+                elif not sent_nonblank:
+                    degraded = True
+                    content(pipeline.fallback_text())
+                else:
+                    degraded = bool(value)
+                break
 
             tail = {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
             self._write_chunk(sse_event(tail))
@@ -296,6 +376,9 @@ class MockHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             # 客户端提前断开是常态（评测脚本可能只读前几个 token），不算错误
             self.log_message("客户端中途断开，已停止推送 session=%s", session_id)
+        finally:
+            stopped.set()
+        return degraded
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # fmt 来自标准库内部，参数个数由调用方保证，这里只做转发

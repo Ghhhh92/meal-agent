@@ -17,6 +17,7 @@ MAX_SENTENCE_CHARS = 40
 
 DONE = "data: [DONE]\n\n"
 HEARTBEAT = ": keep-alive\n\n"
+MIDSTREAM_NOTE = "（后续内容生成出了点问题，以上方案可以直接参考；需要调整请再告诉我。）"
 
 
 class SentenceBuffer:
@@ -47,6 +48,10 @@ class SentenceBuffer:
 
     def flush(self) -> str:
         return self._take()
+
+    def flush_complete(self) -> str:
+        """片段已以句末标点结束时立即取出，不等下一个片段才发出完整句子。"""
+        return self._take() if self._closed else ""
 
     def _take(self) -> str:
         out = "".join(self._buf)

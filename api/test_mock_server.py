@@ -2,7 +2,8 @@
 
 import json
 from http.client import HTTPConnection
-from threading import Thread
+from queue import Queue
+from threading import Event, Thread
 
 import pytest
 
@@ -16,6 +17,7 @@ def mock_address(monkeypatch):
     monkeypatch.setattr(mock_server, "FIRST_TOKEN_MS", 0)
     monkeypatch.setattr(mock_server, "CHUNK_MS", 0)
     monkeypatch.setattr(mock_server.pipeline, "answer_text", lambda messages, sid, trace: (sid, False))
+    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=iter([sid])))
     yield from _serve()
 
 
@@ -173,10 +175,125 @@ def test_mock_answers_through_pipeline_and_respects_allergy(live_mock, stream):
     assert "已为您调整" in second
 
 
-def test_mock_degrades_when_pipeline_raises(live_mock, monkeypatch):
+@pytest.mark.parametrize("stream", [False, True])
+def test_mock_degrades_when_pipeline_raises(live_mock, monkeypatch, stream):
     def boom(messages, session_id):
         raise RuntimeError("backend down")
 
     monkeypatch.setattr(pipeline, "answer", boom)
-    text = _chat(live_mock, [{"role": "user", "content": "晚饭"}])
+    text = _chat(live_mock, [{"role": "user", "content": "晚饭"}], stream)
     assert text == pipeline.fallback_text()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_mock_interleaved_histories_keep_allergy(live_mock, stream):
+    opening = {"role": "user", "content": "两个人吃晚饭"}
+    a = [opening, {"role": "user", "content": "我对鱼过敏"}]
+    b = [opening, {"role": "user", "content": "想吃清淡点"}]
+    assert "清蒸鲈鱼" not in _chat(live_mock, a, stream)
+    _chat(live_mock, b, stream)
+    assert "清蒸鲈鱼" not in _chat(live_mock, [*a, {"role": "user", "content": "换一道"}], stream)
+
+
+def _read_event(response):
+    lines = []
+    while line := response.readline().decode("utf-8"):
+        lines.append(line)
+        if line == "\n":
+            break
+    return "".join(lines)
+
+
+@pytest.mark.parametrize("blocked_at", ["startup", "next_piece"])
+def test_mock_stream_sends_content_and_heartbeats_before_backend_finishes(
+    live_mock, monkeypatch, blocked_at
+):
+    release = Event()
+    entered = Event()
+    monkeypatch.setattr(mock_server, "HEARTBEAT_SECONDS", 0.02, raising=False)
+
+    def wait():
+        entered.set()
+        assert release.wait(5), "测试后端未被释放"
+
+    def answer(messages, sid):
+        if blocked_at == "startup":
+            wait()
+
+        def pieces():
+            yield "第一句已生成。"
+            if blocked_at == "next_piece":
+                wait()
+            yield "第二句。"
+
+        return pipeline.Reply(pieces=pieces())
+
+    monkeypatch.setattr(pipeline, "answer", answer)
+    connection = HTTPConnection(*live_mock, timeout=2)
+    try:
+        connection.request(
+            "POST", "/v1/chat/completions",
+            body=json.dumps({"messages": [{"role": "user", "content": "晚饭"}], "stream": True}),
+            headers={"Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(_read_event(response)[6:])["choices"][0]["delta"] == {"role": "assistant"}
+        assert entered.wait(2)
+        if blocked_at == "next_piece":
+            event = json.loads(_read_event(response)[6:])
+            assert event["choices"][0]["delta"]["content"] == "第一句已生成。"
+        assert _read_event(response) == ": keep-alive\n\n"
+        assert not release.is_set()
+        release.set()
+        assert response.read().decode("utf-8").rstrip().endswith("data: [DONE]")
+    finally:
+        release.set()
+        connection.close()
+
+
+@pytest.mark.parametrize("text", ["", " \n\t"])
+def test_mock_empty_stream_degrades(mock_address, monkeypatch, text):
+    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=iter([text])))
+    reply = _chat(mock_address, [{"role": "user", "content": "晚饭"}], stream=True)
+    assert reply.strip() == pipeline.fallback_text()
+
+
+def test_mock_stream_preserves_partial_content_on_failure(mock_address, monkeypatch):
+    def pieces():
+        yield "已经生成的内容"
+        raise RuntimeError("generation failed")
+
+    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=pieces()))
+    reply = _chat(mock_address, [{"role": "user", "content": "晚饭"}], stream=True)
+    assert reply.startswith("已经生成的内容")
+    assert "后续内容生成出了点问题" in reply
+    assert pipeline.fallback_text() not in reply
+
+
+def test_mock_stream_worker_stops_when_output_queue_is_full(monkeypatch):
+    events = Queue(maxsize=1)
+    stopped = Event()
+    waiting = Event()
+    closed = Event()
+
+    def pieces():
+        try:
+            yield "第一句。"
+            waiting.set()
+            yield "第二句。"
+            pytest.fail("输出停止后不能继续读取后端")
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=pieces()))
+    worker = Thread(target=mock_server._produce_stream, args=([], "s", "trace", events, stopped))
+    worker.start()
+    try:
+        assert waiting.wait(2)
+        assert events.full()
+    finally:
+        stopped.set()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert closed.is_set()

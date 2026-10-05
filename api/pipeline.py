@@ -18,6 +18,8 @@ answer() 返回的 pieces 是「一段一段的文字」，将来对接大模型
 API 层负责把它们攒成句子再发出去。
 """
 
+import hashlib
+import json
 import logging
 import uuid
 from collections.abc import Iterator
@@ -68,7 +70,7 @@ def answer(messages: list[Any], session_id: str) -> Reply:
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     store = _get_store()
 
-    stack = _load(store, session_id, history=len(users) - 1)
+    stack = _load(store, session_id, history=users[:-1])
     if stack is None:
         stack = turn.rebuild(
             users[:-1], backend, session_id=session_id, trace_id=trace_id, now=now
@@ -76,7 +78,14 @@ def answer(messages: list[Any], session_id: str) -> Reply:
     result = turn.advance(
         stack, utterance, backend, session_id=session_id, trace_id=trace_id, now=now
     )
-    store.save(session_id, {"user_turns": len(users), "stack": result.stack.model_dump(mode="json")})
+    store.save(
+        session_id,
+        {
+            "user_turns": len(users),
+            "history_fingerprint": _history_fingerprint(users),
+            "stack": result.stack.model_dump(mode="json"),
+        },
+    )
     text = render(result)
     return Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
 
@@ -84,7 +93,7 @@ def answer(messages: list[Any], session_id: str) -> Reply:
 def answer_text(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, bool]:
     """一次拿到整段回答，返回 (文本, 是否降级)。出任何错、或回答为空，都换成兜底回答。
 
-    api/app.py 的非流式分支和 api/mock_server.py 都走这里，降级规则只有这一份。
+    api/app.py 和 api/mock_server.py 的非流式分支都走这里，降级规则只有这一份。
     """
     try:
         reply = answer(messages, session_id)
@@ -125,15 +134,22 @@ def render(result: turn.TurnResult) -> str:
     return "\n".join(lines)
 
 
-def _load(store: SessionStore, session_id: str, history: int) -> ConstraintStack | None:
+def _history_fingerprint(users: list[str]) -> str:
+    return hashlib.sha256(json.dumps(users, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _load(store: SessionStore, session_id: str, history: list[str]) -> ConstraintStack | None:
     """取已存的约束栈。取不到、校验失败、或和本次请求的历史对不上时返回 None，由调用方重建。
 
-    「对不上」指存的栈处理过的用户消息条数不等于本次请求里的历史条数：
-    客户端重试同一轮、或换了一段对话却沿用同一个会话 ID。此时按本次消息重建，
-    结果和消息内容一致，不会把同一句话算两次。
+    轮数和完整用户历史的指纹都必须一致，避免同 ID、同轮数的不同对话串线。
+    客户端重试、历史分叉或没有指纹的旧缓存，都按本次消息重建。
     """
     state = store.get(session_id)
-    if not state or state.get("user_turns") != history:
+    if (
+        not state
+        or state.get("user_turns") != len(history)
+        or state.get("history_fingerprint") != _history_fingerprint(history)
+    ):
         return None
     try:
         stack = ConstraintStack.model_validate(state.get("stack"))
