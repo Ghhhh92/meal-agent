@@ -52,10 +52,10 @@ python api/mock_server.py --host 127.0.0.1 --port 8000
 #   若提示找不到 Python（装了但没进 PATH）：set MEAL_AGENT_PYTHON=C:\path\to\python.exe
 # 另开一个终端：
 curl -s http://127.0.0.1:8000/healthz
-# 预期：{"status": "ok", "source": "mock", "model": "meal-agent"}
+# 预期：{"status": "ok", "model": "meal-agent", "ready": true, "source": "mock"}
 ```
 
-不需要 `pip install` 就能跑 `verify_dataset.py` 和 `mock_server.py` —— 两者都只用 Python 标准库（前者 3.9+，后者 3.11+）。
+`verify_dataset.py` 只用 Python 标准库（3.9+），不需要 `pip install`。`mock_server.py` 的回答走 `api/pipeline`，需要 Python 3.11+ 和 `pip install pydantic`。
 
 ---
 
@@ -67,7 +67,7 @@ curl -s http://127.0.0.1:8000/healthz
 | `solver/` | C | ★ 纯函数求解器。**只放 3 个文件**（`schema.py` / `scoring.py` / `compose.py`），**禁止 IO / HTTP / LLM / 数据加载** |
 | `retrieval/` | B | 召回 / RRF 融合 / 精排（**过滤不在这层**） |
 | `dialog/` | D | 意图路由 / 六类交互 / session / 约束栈套用（`constraint/`：槽位 / 人群 / 冲突）/ 多轮修改（`patch.py`） |
-| `api/` | D | OpenAI 兼容层。其中 `mock_server.py` = 零依赖 Mock 参考实现（A 维护，D 接上真实链路后替换；**接口形状以它为对照**） |
+| `api/` | D | OpenAI 兼容层。其中 `mock_server.py` = 标准库 HTTP 外壳的参考实现，回答由 `api/pipeline` 给出（A 维护，D 接上真实链路后替换；**接口形状以它为对照**） |
 | `gen/` | A + D | 生成层 + 模型适配器（本地 vLLM 主链路 / 云 API 备选降级） |
 | `verify/` | **C + E 双人审** | ★ 硬约束过滤（前置，在线关键路径）+ 生成后校验器。**前置与复查共用同一份匹配实现，禁止各写一份** |
 | `eval/` | E | 评测集 / 自动评分复刻器 / 回归流水线 |

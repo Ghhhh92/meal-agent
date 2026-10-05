@@ -81,6 +81,23 @@ def answer(messages: list[Any], session_id: str) -> Reply:
     return Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
 
 
+def answer_text(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, bool]:
+    """一次拿到整段回答，返回 (文本, 是否降级)。出任何错、或回答为空，都换成兜底回答。
+
+    api/app.py 的非流式分支和 api/mock_server.py 都走这里，降级规则只有这一份。
+    """
+    try:
+        reply = answer(messages, session_id)
+        text = "".join(str(p) for p in reply.pieces)
+    except Exception:
+        log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
+        return fallback_text(), True
+    if not text.strip():
+        log.warning("后端返回空内容，已降级 trace_id=%s", trace_id)
+        return fallback_text(), True
+    return text, reply.degraded
+
+
 def render(result: turn.TurnResult) -> str:
     """把方案拼成给用户看的话。TODO(D)：W2 交给 gen/ 用大模型润色，菜名和说明必须原样保留。"""
     stack = result.stack

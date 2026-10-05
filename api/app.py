@@ -137,7 +137,7 @@ async def chat_completions(request: Request) -> Any:
             headers=headers,
         )
 
-    text, degraded = await asyncio.to_thread(_collect, messages, session_id, trace_id)
+    text, degraded = await asyncio.to_thread(pipeline.answer_text, messages, session_id, trace_id)
     return JSONResponse(
         {
             "id": new_completion_id(),
@@ -168,20 +168,6 @@ def _messages_ok(messages: Any) -> bool:
         and len(messages) > 0
         and all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages)
     )
-
-
-def _collect(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, bool]:
-    """非流式：把全部片段拼成一整段。出任何错都换成兜底回答。"""
-    try:
-        reply = pipeline.answer(messages, session_id)
-        text = "".join(str(p) for p in reply.pieces)
-        if not text.strip():
-            log.warning("后端返回空内容，已降级 trace_id=%s", trace_id)
-            return pipeline.fallback_text(), True
-        return text, reply.degraded
-    except Exception:
-        log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
-        return pipeline.fallback_text(), True
 
 
 _END = object()
