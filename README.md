@@ -66,7 +66,7 @@ curl -s http://127.0.0.1:8000/healthz
 | `contracts/` | **C + D 双人审** | ★ 契约文件。全队唯一真相源，改一次会让 B/C/D 同时挂 |
 | `solver/` | C | ★ 纯函数求解器。**只放 3 个文件**（`schema.py` / `scoring.py` / `compose.py`），**禁止 IO / HTTP / LLM / 数据加载** |
 | `retrieval/` | B | 召回 / RRF 融合 / 精排（**过滤不在这层**） |
-| `dialog/` | D | 意图路由 / 六类交互 / session / 约束栈套用（`constraint.py`）/ 多轮修改（`patch.py`） |
+| `dialog/` | D | 意图路由 / 六类交互 / session / 约束栈套用（`constraint/`：槽位 / 人群 / 冲突）/ 多轮修改（`patch.py`） |
 | `api/` | D | OpenAI 兼容层。其中 `mock_server.py` = 零依赖 Mock 参考实现（A 维护，D 接上真实链路后替换；**接口形状以它为对照**） |
 | `gen/` | A + D | 生成层 + 模型适配器（本地 vLLM 主链路 / 云 API 备选降级） |
 | `verify/` | **C + E 双人审** | ★ 硬约束过滤（前置，在线关键路径）+ 生成后校验器。**前置与复查共用同一份匹配实现，禁止各写一份** |
