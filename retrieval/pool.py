@@ -88,7 +88,7 @@ def _score(card: RecipeCard, stack: ConstraintStack) -> float:
 
 
 def candidates(stack: ConstraintStack) -> list[RecipeCard]:
-    """返回按相关度排序的 RecipeCard 候倚流：空数捯时为回 []。"""
+    """返回按相关度排序的候选卡片流；空池时返回 []。"""
     cards = list(_load_cards())
     if not cards:
         return []
@@ -97,3 +97,6 @@ def candidates(stack: ConstraintStack) -> list[RecipeCard]:
         cards,
         key=lambda card: (-_score(card, stack), card.dish_id),
     )
+
+# 契约兼容别名
+pool = candidates
