@@ -607,7 +607,9 @@ def _fill(slot: PlanSlot, chosen: ScoredRecipe, stack: ConstraintStack) -> PlanS
     picked = compose_plan([chosen], one).slots
     if not picked:
         return None
-    return picked[0].model_copy(update={"slot_id": slot.slot_id, "role": slot.role})
+    # 「其他」空槽位只表示不限角色；填上菜后记这道菜自己的角色，之后换菜才能按角色精确匹配。
+    role = chosen.recipe.role if slot.role == "其他" else slot.role
+    return picked[0].model_copy(update={"slot_id": slot.slot_id, "role": role})
 
 
 def _keep_unfilled(
