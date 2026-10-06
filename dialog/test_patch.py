@@ -8,6 +8,7 @@ from solver.schema import (
     ConstraintStack,
     Exclusion,
     GlobalMetrics,
+    Ingredient,
     PlanSlot,
     PlanVersion,
     RecipeCard,
@@ -414,6 +415,27 @@ def test_reason_code(utterance, code):
 # ── 局部替换：点名换成某道菜、黑名单过期、不共享对象 ─────────────────────
 
 
+def test_replace_by_ordinal():
+    """「第二道不想吃」按方案顺序定位，不当成随便换一道。"""
+    result = patch.replace_slot(_stack(), "第二道", "第二道不想吃，换一个", Pool(POOL))
+    assert result.changed_slots == ("slot-2",)
+    assert _names(result.plan)[0] == "清蒸鲈鱼"
+
+
+def test_ordinal_out_of_range_changes_nothing():
+    result = patch.replace_slot(_stack(), "第五道", "第五道不要", Pool(POOL))
+    assert result.changed_slots == ()
+
+
+def test_pointing_after_a_swap_means_the_dish_just_swapped_in():
+    """「那道菜也不要」：刚换上一道菜后，指的就是它。"""
+    first = patch.replace_slot(_stack(), "清蒸鲈鱼", "把清蒸鲈鱼换掉", Pool(POOL))
+    second = patch.replace_slot(
+        _next(first.stack), route("那道菜也不要", ["白灼虾"]).target, "那道菜也不要", Pool(POOL)
+    )
+    assert second.changed_slots == ("slot-1",)
+
+
 def test_replace_prefers_named_dish():
     pool = Pool({"汤羹": [_scored("r13", "紫菜蛋花汤"), _scored("r6", "冬瓜排骨汤")]})
     result = patch.replace_slot(_stack(), "汤", "把汤换成冬瓜排骨汤", pool, "冬瓜排骨汤")
@@ -599,9 +621,9 @@ def test_total_time_still_over_is_explained():
     after = _next(_stack())
     after.time_budget.max_minutes = 30
     result = _reflow(after, {"热菜": [_scored("r4", "白灼虾", minutes=8)]})
+    # 缺的是一组更快的搭配，只说总时长，不逐道说「没得换」。
     assert result.notes == (
-        "暂时没有更合适的菜替换「清蒸鲈鱼」，先保留原菜。",
-        "按现有菜谱，总时长约 45 分钟，可能超过 30 分钟。",
+        "按现有菜谱，总时长约 45 分钟，可能超过 30 分钟，暂时凑不出更快的搭配。",
     )
 
 
@@ -645,17 +667,50 @@ def test_main_protein_hint_already_satisfied():
     assert result.notes == ()
 
 
-def test_more_people_only_rescales_servings():
-    """对应官方 id16「两个人吃」/ id18「大概六个人」：份量变，菜不换。"""
-    after = _next(_stack())
+def test_more_people_with_explicit_dish_count_only_rescales_servings():
+    """用户说过几道菜：人数再变也只改份量，菜不换、不补。"""
+    before = _stack()
+    before.structure.dish_count = 3
+    after = _next(before)
     after.structure.people = 6
-    result = _reflow(after, POOL)
+    result = _reflow(after, POOL, before=before)
 
     assert result.changed_slots == ()
     assert result.plan.version == 2
     assert [s.servings for s in result.plan.slots] == [6, 6, 6]
     assert [s.content_hash for s in result.plan.slots] == ["r1", "r2", "r3"]
     assert result.plan.global_metrics == GlobalMetrics(meat_veg="1:2", cold_hot="0:3")
+
+
+def test_more_people_without_dish_count_adds_default_dishes():
+    """对应官方 id18「大概六个人」：没说过菜数时按默认值补菜，和第 1 轮就说 6 人的结果一致。"""
+    after = _next(_stack())
+    after.structure.people = 6
+    pool = {
+        "其他": [_scored("r14", "凉拌木耳"), _scored("r15", "清炒时蔬"), _scored("r16", "白灼虾")]
+    }
+    result = _reflow(after, pool)
+
+    assert _names(result.plan) == [
+        "清蒸鲈鱼",
+        "蒜蓉西兰花",
+        "番茄蛋汤",
+        "凉拌木耳",
+        "清炒时蔬",
+        "白灼虾",
+    ]
+    assert [s.servings for s in result.plan.slots] == [6] * 6
+    assert result.changed_slots == ("slot-4", "slot-5", "slot-6")
+
+
+def test_fewer_people_drops_default_dishes_and_says_so():
+    before = _stack(slots=[*V1_SLOTS, _slot("slot-4", "热菜", "清炒菜心", "r5")])
+    before.structure.people = 4
+    after = _next(before)
+    after.structure.people = 2
+    result = _reflow(after, POOL, before=before)
+    assert _names(result.plan) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤"]
+    assert result.notes == ("按3道菜调整，去掉了「清炒菜心」。",)
 
 
 def test_more_dishes_adds_slots_and_keeps_existing():
@@ -687,6 +742,95 @@ def test_more_dishes_without_candidates_is_explained():
     result = _reflow(after, {})
     assert result.plan.version == 1
     assert result.notes == ("菜数增加了，但暂时没找到合适的菜补上，先按现有菜品安排。",)
+
+
+def test_several_unfilled_slots_explained_once():
+    after = _next(_stack())
+    after.structure.dish_count = 6
+    result = _reflow(after, {})
+    assert result.notes == ("菜数增加了，但暂时没找到合适的菜补上，先按现有菜品安排。",)
+
+
+def test_efficacy_matches_label_synonym():
+    """「暖胃」在菜谱标签里写作「养胃」：对照表里的说法命中也算满足。"""
+    after = _next(_stack())
+    after.soft.efficacy = ["暖胃"]
+    pool = {
+        "汤羹": [
+            _scored("r6", "冬瓜排骨汤", role="汤羹"),
+            _scored("r13", "山药排骨汤", role="汤羹", labels=["养胃"]),
+        ]
+    }
+    result = _reflow(after, pool)
+    assert _names(result.plan) == ["清蒸鲈鱼", "蒜蓉西兰花", "山药排骨汤"]
+    assert result.notes == ()
+
+
+def test_seasoning_does_not_count_as_main_protein():
+    """蒸鱼豉油、鱼香不算鱼：桌上没有真的鱼时要换上一道。"""
+    slots = [
+        _slot("slot-1", "热菜", "清蒸生蚝", "r21"),
+        _slot("slot-2", "热菜", "鱼香茄子", "r22"),
+        _slot("slot-3", "汤羹", "番茄蛋汤", "r3"),
+    ]
+    cards = [
+        RecipeCard(
+            dish_id="r21",
+            name="清蒸生蚝",
+            ingredients=[Ingredient(name="蒸鱼豉油", normalized="蒸鱼豉油")],
+        ),
+        _card("r22", "鱼香茄子"),
+        V1_CARDS[2],
+    ]
+    before = _stack(slots=slots)
+    after = _next(before)
+    after.shared.main_protein_hint = ["鱼"]
+    fish = _scored("r1", "清蒸鲈鱼", role="热菜")
+    pool = {"热菜": [fish], "其他": [fish]}
+    result = _reflow(after, pool, cards=cards, before=before)
+    assert "清蒸鲈鱼" in _names(result.plan)
+    assert len(result.changed_slots) == 1
+
+
+def test_other_food_containing_the_word_is_not_a_match():
+    """鲍鱼、鱿鱼含「鱼」字但不是鱼。"""
+    assert not patch._satisfies(_card("r40", "葱油鲍鱼"), ("鱼",))
+    assert not patch._satisfies(_card("r41", "铁板鱿鱼"), ("鱼",))
+    assert patch._satisfies(_card("r42", "鲍鱼炖鲫鱼"), ("鱼",))
+
+
+def test_whole_table_efficacy_is_not_checked_per_dish():
+    """「均衡营养」说的是整桌搭配，不能说成「没找到符合均衡营养的菜」。"""
+    after = _next(_stack())
+    after.soft.efficacy = ["均衡营养"]
+    result = _reflow(after, POOL)
+    assert result.changed_slots == ()
+    assert result.notes == ()
+
+
+def test_want_prefers_same_role_then_any_role():
+    """想吃面：同角色有面就换同角色的；没有时才不限角色，换上一道主食。"""
+    after = _next(_stack())
+    after.inventory.must_use = ["面条"]
+    noodle = _scored("r30", "葱油拌面", role="主食", labels=[])
+    noodle.recipe.ingredients = [Ingredient(name="面条", normalized="面条")]
+    pool = {"其他": [noodle]}
+    result = _reflow(after, pool)
+    assert _names(result.plan) == ["清蒸鲈鱼", "蒜蓉西兰花", "葱油拌面"]
+    assert result.plan.slots[-1].role == "主食"
+
+
+def test_want_stays_in_role_when_role_plan_given():
+    """用户定过 role_plan（四菜一汤）时，为满足诉求也不跨角色，免得汤被换成主食。"""
+    before = _stack()
+    before.structure.role_plan = {"热菜": 2, "汤羹": 1}
+    after = _next(before)
+    after.inventory.must_use = ["面条"]
+    noodle = _scored("r30", "葱油拌面", role="主食")
+    noodle.recipe.ingredients = [Ingredient(name="面条", normalized="面条")]
+    result = _reflow(after, {"其他": [noodle]}, before=before)
+    assert _names(result.plan) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤"]
+    assert result.notes == ("菜谱库里暂时没找到符合「面条」的菜，先按现有方案安排。",)
 
 
 @pytest.mark.parametrize(

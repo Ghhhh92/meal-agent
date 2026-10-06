@@ -13,10 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from solver.schema import ClinicalLevel
+from verify import allergen_match
+from verify.allergen_match import AllergenTables
 
 DATA_ROOT = Path(__file__).resolve().parent.parent.parent / "data"
-# 上位展开最多几层，防词典里成环（契约 §4.2 第 3 步）。
-MAX_EXPANSION_DEPTH = 3
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,12 @@ class Data:
     clinical_map: Mapping[str, GroupRule]
     # 功效说法 → 标准名
     efficacy: Mapping[str, str]
+    # 功效标准名 → 菜谱标签里的对应说法（暖胃 → 养胃 / 健胃消食）
+    efficacy_labels: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # 说整桌搭配的功效（均衡营养），单道菜满足不了，不按单菜检查
+    table_efficacy: frozenset[str] = frozenset()
+    # 配料名、菜名里不代表主料的词（蒸鱼豉油、鱼香），判断「有没有鱼」时先去掉
+    seasonings: tuple[str, ...] = ()
 
 
 # 档案字段别名：题目文档和实际 JSON 的字段名不一致，评测集可能还有别的叫法（契约 §3.2）。
@@ -71,6 +77,7 @@ def load_data(root: Path = DATA_ROOT) -> Data:
         if not group.startswith("_")
     }
     efficacy = {term: term for p in profiles.values() for term in profile_values(p, "efficacy")[1]}
+    efficacy_lexicon = _read_json(lexicons / "efficacy_labels.json", default={})
     return Data(
         profiles=profiles,
         allergen_alias=_read_json(lexicons / "allergen_alias.json"),
@@ -80,6 +87,11 @@ def load_data(root: Path = DATA_ROOT) -> Data:
         ingredient_alias=_read_json(lexicons / "ingredient_dict.json"),
         clinical_map=clinical,
         efficacy={**efficacy, **_EXTRA_EFFICACY},
+        efficacy_labels={k: tuple(v) for k, v in efficacy_lexicon.get("labels", {}).items()},
+        table_efficacy=frozenset(efficacy_lexicon.get("table_level", ())),
+        seasonings=tuple(
+            _read_json(lexicons / "seasoning_terms.json", default={}).get("terms", ())
+        ),
     )
 
 
@@ -107,29 +119,12 @@ def profile_values(profile: Mapping[str, Any], kind: str) -> tuple[str, list[str
 def expand_allergens(raw: Iterable[str], data: Data | None = None) -> list[str]:
     """过敏原归一 → 上位展开 → 去重排序（契约 §4.2）。词典里没有的原样保留，不丢。
 
-    TODO(D)：这是过敏原归一的临时第二份实现。verify/allergen_match.py 交付后，
-    改为调用那边的归一函数并删掉这份。过敏原的归一和匹配只能有一份实现，
-    两份迟早分叉（D1 任务卡 E1）。
+    算法只有 verify/allergen_match 一份（D1 任务卡 E1），这里只把 Data 里的词表交过去，
+    测试换掉的词表也照样生效。
     """
     data = data or load_data()
-    atoms: set[str] = set()
-    for item in raw:
-        if item.strip():
-            atoms |= _expand(item.strip(), data, MAX_EXPANSION_DEPTH)
-    return sorted(atoms)
-
-
-def _expand(item: str, data: Data, depth: int) -> set[str]:
-    name = data.allergen_alias.get(item, item)
-    children = data.allergen_expansion.get(name)
-    if not children or depth == 0:
-        return {name}
-    atoms: set[str] = set()
-    for child in children:
-        child = data.allergen_alias.get(child, child)
-        # 「豆制品」展开后还含「豆制品」本身：自己就是原子名，不再往下展开。
-        atoms |= {child} if child == name else _expand(child, data, depth - 1)
-    return atoms
+    tables = AllergenTables(alias=data.allergen_alias, expansion=data.allergen_expansion)
+    return allergen_match.expand_allergens(raw, tables)
 
 
 def ingredient_names(raw: str, data: Data) -> list[str]:

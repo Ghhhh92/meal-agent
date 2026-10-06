@@ -17,9 +17,11 @@ reflow 判断「受影响」的规则：
     时间      超过单菜上限的换；总时长超了，从最耗时的开始换。
     软偏好    只看本轮变了的维度，只换明显反着来的菜：本轮说别太甜，标签带「甜」的才换，
               口味中性的不动。不按新打分整桌重排，那样等于推翻方案。
-    正向诉求  本轮新提的功效、口感、菜系、主菜食材、必用食材，桌上一道都不满足时，
-              只换最不贴合的一道。
-    结构      人数变了只改份量；菜数变多补槽位，变少去掉多出来的。
+    正向诉求  本轮新提的功效、口感、菜系、主菜食材、必用食材、现有食材，桌上一道都不满足时，
+              只换最不贴合的一道。用户没定过 role_plan 时这一道不限角色（想吃面可以换上主食）。
+              第一版方案也走同一套检查（satisfy_wants）。
+    结构      人数变了改份量；菜数变多补槽位，变少去掉多出来的并说明。用户没说过菜数时，
+              菜数跟着人数、餐次的默认值走（dialog/dishes），2 人改 6 人会补菜。
 
 几条约定：
 
@@ -38,8 +40,11 @@ import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cache
 
-from dialog.router import ANY_ONE, Intent, Route
+from dialog import dishes
+from dialog.constraint.lexicon import load_data
+from dialog.router import ANY_ONE, Intent, Route, ordinal
 from solver.compose import compose_plan
 from solver.schema import (
     ConstraintStack,
@@ -126,6 +131,9 @@ class _Need:
     prefer: str | None = None
     # 因硬约束被换：没得换就去掉。
     hard: bool = False
+    # 不限角色挑菜。只用于满足正向诉求且用户没定过 role_plan 时：「想吃面」要换上一道主食，
+    # 按原槽位的热菜角色精确匹配就永远换不上。
+    any_role: bool = False
 
 
 def reflow(before: ConstraintStack, after: ConstraintStack, sources: Sources) -> PatchResult:
@@ -133,7 +141,12 @@ def reflow(before: ConstraintStack, after: ConstraintStack, sources: Sources) ->
     current = _current(new)
     people = new.structure.people
     slots = [s.model_copy(update={"servings": people}) for s in current.slots]
-    slots = _drop_extra(slots, new.structure)
+    target = _resize_target(before.structure, new.structure)
+    kept = _drop_extra(slots, new.structure, target)
+    notes: list[str] = []
+    if dropped := [s.dish_name for s in slots if s not in kept]:
+        notes.append(f"按{len(kept)}道菜调整，去掉了{'、'.join(f'「{d}」' for d in dropped)}。")
+    slots = kept
     cards = {s.slot_id: sources.recipes(s.recipe_id) for s in slots}
     needs: dict[str, _Need] = {}
 
@@ -150,22 +163,16 @@ def reflow(before: ConstraintStack, after: ConstraintStack, sources: Sources) ->
             need = needs.setdefault(s.slot_id, _Need())
             need.must |= {"avoid"}
 
-    added = _new_slots(slots, new.structure)
+    added = _new_slots(slots, new.structure, target)
     needs.update({s.slot_id: _Need() for s in added})
     slots = [*slots, *added]
 
-    all_wants = _want_groups(None, new)
     new_wants = _want_groups(before, new)
-    for group in new_wants:
-        if any(_satisfies(cards.get(s.slot_id), group) for s in slots if s.slot_id not in needs):
-            continue
-        slot_id = _least_fitting(slots, cards, needs, all_wants)
-        need = needs.setdefault(slot_id, _Need(must=frozenset({"want"})))
-        need.want = (*need.want, group)
+    _assign_wants(new, slots, cards, needs, new_wants)
 
     filled = _refill(new, slots, needs, sources.candidates, sources.recipes)
     final: list[PlanSlot] = []
-    notes: list[str] = []
+    slow: list[str] = []
     for old, got in zip(slots, filled, strict=True):
         need = needs.get(old.slot_id)
         if need is None:
@@ -179,26 +186,46 @@ def reflow(before: ConstraintStack, after: ConstraintStack, sources: Sources) ->
             notes.append(f"菜数增加了，但暂时没找到合适的{kind}补上，先按现有菜品安排。")
         else:
             final.append(old)
-            if need.must - {"want"}:
+            if need.must - {"want", "time"}:
                 notes.append(f"暂时没有更合适的菜替换「{old.dish_name}」，先保留原菜。")
+            elif "time" in need.must:
+                slow.append(old.dish_name)
 
     final_cards = [sources.recipes(s.recipe_id) for s in final]
-    for group in new_wants:
-        if not any(_satisfies(card, group) for card in final_cards):
-            notes.append(f"菜谱库里暂时没找到符合「{'/'.join(group)}」的菜，先按现有方案安排。")
+    notes += _want_notes(new_wants, final_cards)
     limit = new.time_budget.max_minutes
     total = sum(card.duration_min or 0 for card in final_cards if card is not None)
     if limit is not None and total > limit:
-        notes.append(f"按现有菜谱，总时长约 {total} 分钟，可能超过 {limit} 分钟。")
+        # 总时长超了时，逐道说「没得换」是误导：缺的是一组更快的搭配，不是某一道菜的替代。
+        notes.append(
+            f"按现有菜谱，总时长约 {total} 分钟，可能超过 {limit} 分钟，暂时凑不出更快的搭配。"
+        )
+    else:
+        notes += [f"暂时没有更合适的菜替换「{d}」，先保留原菜。" for d in slow]
 
     dishes_changed = [s.content_hash for s in final] != [s.content_hash for s in current.slots]
     metrics = GlobalMetrics() if dishes_changed else current.global_metrics
-    return _commit(new, current, final, metrics, notes)
+    # 补了几个空槽位都没菜时，同一句说明只说一次。
+    return _commit(new, current, final, metrics, list(dict.fromkeys(notes)))
 
 
-def _drop_extra(slots: list[PlanSlot], structure: StructureConstraints) -> list[PlanSlot]:
+def _resize_target(before: StructureConstraints, after: StructureConstraints) -> int | None:
+    """本轮要把桌上调到几道菜；None 表示菜数不动。
+
+    用户说过菜数就按说的。没说过时菜数是默认值，人数、餐次变了默认值跟着变（2 人改 6 人要补菜）；
+    默认值没变就不动，免得把之前因候选不足少出的那几道又补回来、或把用户留下的菜去掉。
+    """
+    explicit = dishes.explicit_count(after)
+    if explicit is not None:
+        return explicit
+    old, new = dishes.default_count(before), dishes.default_count(after)
+    return new if new != old else None
+
+
+def _drop_extra(
+    slots: list[PlanSlot], structure: StructureConstraints, target: int | None
+) -> list[PlanSlot]:
     """菜数变少：先去掉超出 role_plan 配额的角色，再从最后一道往前去。"""
-    target = _target_count(structure)
     if target is None or len(slots) <= target:
         return slots
     kept = list(slots)
@@ -213,9 +240,10 @@ def _drop_extra(slots: list[PlanSlot], structure: StructureConstraints) -> list[
     return kept[:target]
 
 
-def _new_slots(slots: list[PlanSlot], structure: StructureConstraints) -> list[PlanSlot]:
+def _new_slots(
+    slots: list[PlanSlot], structure: StructureConstraints, target: int | None
+) -> list[PlanSlot]:
     """菜数变多：按 role_plan 缺的角色补空槽位，没有 role_plan 时角色记为「其他」。"""
-    target = _target_count(structure)
     if target is None or len(slots) >= target:
         return []
     counts = Counter(s.role for s in slots)
@@ -236,11 +264,6 @@ def _new_slots(slots: list[PlanSlot], structure: StructureConstraints) -> list[P
         )
         for k, role in enumerate(roles)
     ]
-
-
-def _target_count(structure: StructureConstraints) -> int | None:
-    # 契约 §6 第 4 条：role_plan 和 dish_count 不一致时以 role_plan 为准。
-    return sum(structure.role_plan.values()) if structure.role_plan else structure.dish_count
 
 
 def _over_time(
@@ -339,7 +362,13 @@ def _want_groups(before: ConstraintStack | None, after: ConstraintStack) -> list
         return [x for x in items if before is None or x not in old]
 
     soft, old_soft = after.soft, before.soft if before else None
-    groups = [(t,) for t in new(soft.efficacy, old_soft.efficacy if old_soft else [])]
+    # 「均衡营养」说的是整桌搭配，单道菜满足不了，不按单菜检查。
+    table_level = load_data().table_efficacy
+    groups = [
+        (t,)
+        for t in new(soft.efficacy, old_soft.efficacy if old_soft else [])
+        if t not in table_level
+    ]
     groups += [(t,) for t in new(soft.texture, old_soft.texture if old_soft else [])]
     old_cuisine = old_soft.cuisine_pref if old_soft else {}
     groups += [
@@ -353,21 +382,98 @@ def _want_groups(before: ConstraintStack | None, after: ConstraintStack) -> list
     groups += [
         (x,) for x in new(after.inventory.must_use, before.inventory.must_use if before else [])
     ]
+    # 「家里就剩番茄、鸡蛋」：至少有一道菜用上现有食材。只要求用上其中一样，
+    # 「只能用这些」的严格过滤属于硬约束，归 verify/。
+    available = after.inventory.available
+    if available and new(available, before.inventory.available if before else []):
+        groups.append(tuple(available))
     return groups
 
 
 def _satisfies(card: RecipeCard | None, group: Sequence[str]) -> bool:
     if card is None:
         return False
+    efficacy_labels = load_data().efficacy_labels
     for term in group:
-        if term in card.name or any(
-            term in i.normalized or term in i.name for i in card.ingredients
+        if _mentions(card.name, term) or any(
+            _mentions(i.normalized, term) or _mentions(i.name, term) for i in card.ingredients
         ):
             return True
         # 「减脂餐」也算命中「减脂」标签；单字标签太容易误中，不反向匹配。
-        if any(term in label or (len(label) >= 2 and label in term) for label in card.raw_label):
-            return True
+        # 功效词在标签里另有说法（暖胃 → 养胃），这些说法命中也算。
+        for word in (term, *efficacy_labels.get(term, ())):
+            if any(
+                word in label or (len(label) >= 2 and label in word) for label in card.raw_label
+            ):
+                return True
     return False
+
+
+def _mentions(text: str, term: str) -> bool:
+    """text 里说的确实是 term 这样食材，不是碰巧含这个字。
+
+    先去掉不代表主料的词（蒸鱼豉油、鱼香），再去掉过敏原词典里含 term 的别的食材
+    （鲍鱼、鱿鱼、墨鱼都含「鱼」字，但不是鱼）。
+    """
+    for word in (*load_data().seasonings, *_longer_foods(term)):
+        text = text.replace(word, "")
+    return term in text
+
+
+@cache
+def _longer_foods(term: str) -> tuple[str, ...]:
+    data = load_data()
+    foods = {
+        *data.allergen_alias.values(),
+        *(x for v in data.allergen_expansion.values() for x in v),
+    }
+    return tuple(sorted((f for f in foods if term in f and f != term), key=len, reverse=True))
+
+
+def _assign_wants(
+    stack: ConstraintStack,
+    slots: Sequence[PlanSlot],
+    cards: dict[str, RecipeCard | None],
+    needs: dict[str, _Need],
+    wants: Sequence[tuple[str, ...]],
+) -> None:
+    """桌上没有一道菜满足的诉求，挑最不贴合的一道去满足。原地写 needs。"""
+    all_wants = _want_groups(None, stack)
+    for group in wants:
+        if any(_satisfies(cards.get(s.slot_id), group) for s in slots if s.slot_id not in needs):
+            continue
+        slot_id = _least_fitting(slots, cards, needs, all_wants)
+        need = needs.setdefault(slot_id, _Need(must=frozenset({"want"})))
+        need.want = (*need.want, group)
+        need.any_role = need.any_role or not stack.structure.role_plan
+
+
+def _want_notes(wants: Sequence[tuple[str, ...]], cards: Sequence[RecipeCard | None]) -> list[str]:
+    return [
+        f"菜谱库里暂时没找到符合「{'/'.join(group)}」的菜，先按现有方案安排。"
+        for group in wants
+        if not any(_satisfies(card, group) for card in cards)
+    ]
+
+
+def satisfy_wants(
+    stack: ConstraintStack, slots: list[PlanSlot], sources: Sources
+) -> tuple[list[PlanSlot], list[str]]:
+    """第一版方案的正向诉求检查（功效、口感、菜系、主菜食材、必用食材、现有食材）。
+
+    solver/scoring 不给这些诉求打分，第一版方案能不能照顾到全看检索顺序；
+    第二轮起 reflow 会检查。两边不一致时，同一句话一次说完和分两次说，结果就不一样。
+    这里按 reflow 的同一套规则补上：桌上一道都不满足的诉求，换掉最不贴合的一道。
+    """
+    cards = {s.slot_id: sources.recipes(s.recipe_id) for s in slots}
+    needs: dict[str, _Need] = {}
+    wants = _want_groups(None, stack)
+    _assign_wants(stack, slots, cards, needs, wants)
+    if not needs:
+        return slots, []
+    filled = _refill(stack, slots, needs, sources.candidates, sources.recipes)
+    final = [got if got is not None else old for old, got in zip(slots, filled, strict=True)]
+    return final, _want_notes(wants, [sources.recipes(s.recipe_id) for s in final])
 
 
 # ── 局部替换 / 整桌否定 / 回溯 ───────────────────────────────────────────
@@ -500,6 +606,8 @@ def _locate(
     刚换上一道菜，用户接着说「不要这道」，说的就是这道。
     """
     raw = (target or "").strip()
+    if (n := ordinal(raw)) is not None:
+        return slots[n - 1] if 1 <= n <= len(slots) else None
     core = _PRONOUN.sub("", raw)
     pointing = raw == ANY_ONE or (_PRONOUN.match(raw) is not None and core in _GENERIC)
     if recent is not None and pointing and any(s.slot_id == recent.slot_id for s in slots):
@@ -538,16 +646,25 @@ def _refill(
             continue
         # 桌上其他槽位的菜（含本轮刚换上的）不能重复出现。
         taken = {s.recipe_id for j, s in enumerate(result) if s is not None and j != i}
-        pool = [
-            c
-            for c in candidates(slot, stack)
-            if c.recipe.name not in banned
-            and c.recipe.dish_id not in taken
-            and c.recipe.dish_id != slot.recipe_id
-        ]
         budget = _time_left(stack, slots, result, needs, i, recipes)
-        chosen = _pick(pool, need, stack.time_budget, budget, avoid)
-        result[i] = _fill(slot, chosen, stack) if chosen is not None else None
+        # 先按原角色挑；允许不限角色时，同角色挑不到再按「其他」空槽位去要候选
+        # （见 dialog/turn.sources），填上后记菜自己的角色。汤能换成汤就不换成热菜。
+        views = [slot]
+        if need.any_role:
+            views.append(slot.model_copy(update={"role": "其他", "recipe_id": ""}))
+        result[i] = None
+        for view in views:
+            pool = [
+                c
+                for c in candidates(view, stack)
+                if c.recipe.name not in banned
+                and c.recipe.dish_id not in taken
+                and c.recipe.dish_id != slot.recipe_id
+            ]
+            chosen = _pick(pool, need, stack.time_budget, budget, avoid)
+            if chosen is not None:
+                result[i] = _fill(view, chosen, stack)
+                break
     return result
 
 

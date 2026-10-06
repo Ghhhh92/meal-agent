@@ -2,7 +2,7 @@
 
 from dialog import turn
 from dialog.router import Intent
-from solver.schema import RecipeCard
+from solver.schema import Ingredient, RecipeCard
 
 NOW = "2026-10-02T12:00:00+08:00"
 
@@ -186,3 +186,63 @@ def test_hot_slot_replacement_stays_in_hot_candidate_pool():
         source="library", content_hash="old", servings=1,
     )
     assert [c.recipe.dish_id for c in turn.sources(backend).candidates(slot, stack)] == ["hot"]
+
+
+# ── 菜数口径、第一版方案的正向诉求、「四菜一汤」凑不齐 ──────────────────
+
+NOODLE_CARDS = [
+    RecipeCard(dish_id="h1", name="清蒸鲈鱼", role="热菜"),
+    RecipeCard(dish_id="h2", name="蒜蓉西兰花", role="热菜"),
+    RecipeCard(dish_id="s1", name="冬瓜排骨汤", role="汤羹"),
+    RecipeCard(
+        dish_id="m1",
+        name="葱油拌面",
+        role="主食",
+        ingredients=[Ingredient(name="面条", normalized="面条")],
+    ),
+    RecipeCard(dish_id="h3", name="清炒菜心", role="热菜"),
+]
+
+
+def test_breakfast_defaults_to_fewer_dishes():
+    (r,) = _run(["帮我想个早餐"])
+    assert len(r.plan.slots) == 2
+
+
+def test_first_plan_honors_wish_same_as_later_turn():
+    """一句话说完「晚饭想吃面」和分两轮说，结果一样：第一版方案也检查正向诉求。"""
+    backend = _backend(NOODLE_CARDS)
+    (once,) = _run(["晚饭想吃面"], backend)
+    _, later = _run(["晚饭", "想吃面"], backend)
+    assert "葱油拌面" in _names(once)
+    assert _names(once) == _names(later)
+
+
+def test_more_people_adds_dishes_same_as_saying_it_first():
+    """2 人改 4 人：没说过菜数时按默认值补到 4 道，和第一轮就说 4 人一样。"""
+    backend = _backend(NOODLE_CARDS)
+    _, more = _run(["两个人吃晚饭", "改成四个人"], backend)
+    (direct,) = _run(["四个人吃晚饭"], backend)
+    assert len(more.plan.slots) == len(direct.plan.slots) == 4
+    assert "unresolved.2" not in more.stack.provenance
+
+
+def test_add_one_dish_never_shrinks_plan():
+    """自拟用例 S2：「再加一道菜」曾被当成总共 1 道，把 3 道菜砍成 1 道。"""
+    _, more = _run(["三个人吃午饭", "再加一道菜"], _backend(NOODLE_CARDS))
+    assert len(more.plan.slots) == 4
+
+
+def test_role_plan_that_cannot_be_filled_falls_back_to_plain_dishes():
+    """卡片没有角色时「四菜一汤」一道都凑不出：不给空方案，按 5 道菜出并说明。"""
+    cards = [RecipeCard(dish_id=f"x{i}", name=f"家常菜{i}") for i in range(6)]
+    (r,) = _run(["想做个四菜一汤"], FakeBackend(cards=cards).backend())
+    assert len(r.plan.slots) == 5
+    notes = [c.resolution_note for c in r.stack.conflicts]
+    assert notes == ["菜谱库里凑不齐热菜4道、汤羹1道，先按5道菜给出方案，没有区分菜和汤。"]
+
+
+def test_routed_replace_is_not_recorded_as_unresolved():
+    _, swapped = _run(["两个人吃晚饭", "把蒜蓉西兰花换掉"])
+    assert swapped.route.intent is Intent.PARTIAL_REPLACE
+    assert "unresolved.2" not in swapped.stack.provenance

@@ -93,7 +93,7 @@ EXPECTED = {
     ],
     5: [{"structure.meal_slot": "午餐", "structure.service_style": "便当"}],
     6: [{"structure.meal_slot": "晚餐", "time_budget.max_minutes": 30}],
-    7: [{"inventory.available": ["番茄", "鸡蛋", "土豆"]}],
+    7: [{"inventory.available": ["番茄", "鸡蛋", "土豆"], "inventory.strict": True}],
     8: [
         {
             "structure.meal_slot": "晚餐",
@@ -207,7 +207,6 @@ for _turns in EXPECTED.values():
 UNRESOLVED = {
     (3, 1): "有没有那种适合夏天的搭配",
     (6, 1): "我今天下班会比较晚",
-    (7, 1): "要能当正餐",
     (8, 1): "再帮我配个别太抢味的小菜",
     (10, 1): "晚上有点饿",
     (13, 1): "今天状态不太好",
@@ -650,6 +649,61 @@ def test_turn_cannot_go_backwards():
         constraint.update(stack, "清淡点", turn=1, now=NOW)
 
 
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("对了我花生和鸡蛋过敏", ["花生", "鸡蛋"]),
+        ("还有我对虾过敏", ["虾"]),
+        ("另外我老婆对芒果过敏", ["芒果"]),
+        ("哦我对牛奶过敏", ["牛奶"]),
+        ("刚想起来我对虾过敏", ["虾"]),
+    ],
+)
+def test_allergy_drops_leading_filler_words(message, expected):
+    """句首口头语不能带进过敏原：「还有我对虾」匹配不上任何菜，过敏原就等于丢了。"""
+    stack = constraint.update(_start(), message, turn=1, now=NOW)
+    assert set(expected) <= set(stack.hard.allergens)
+    assert not any("我" in raw for raw in stack.hard.allergen_source)
+
+
+@pytest.mark.parametrize(
+    ("message", "dish_count", "role_plan"),
+    [
+        ("再加一道菜", 4, {}),
+        ("再来一个菜", 4, {}),
+        ("加两个菜", 5, {}),
+        ("少一道菜", 2, {}),
+        ("加个汤", 4, {"热菜": 2, "汤羹": 2}),
+    ],
+)
+def test_dish_count_changes_are_relative_to_current_plan(message, dish_count, role_plan):
+    """「再加一道菜」是在 3 道上加 1，不是改成 1 道。"""
+    stack = _with_plan(_start(), [("热菜", "r1"), ("热菜", "r4"), ("汤羹", "r3")])
+    after = constraint.update(stack, message, turn=2, now=NOW)
+    assert after.structure.dish_count == dish_count
+    assert after.structure.role_plan == role_plan
+    assert "unresolved.2" not in after.provenance
+
+
+def test_adding_soup_fills_a_soup_slot():
+    stack = _with_plan(_start(), [("热菜", "r1"), ("热菜", "r4"), ("汤羹", "r3")])
+    after = constraint.update(stack, "加个汤", turn=2, now=NOW)
+    result = patch.reflow(stack, after, SOURCES)
+    assert _names(result) == ["清蒸鲈鱼", "蒜蓉西兰花", "番茄蛋汤", "冬瓜虾仁汤"]
+    assert result.plan.slots[-1].role == "汤羹"
+
+
+def test_changed_head_count_is_not_unresolved():
+    stack = constraint.update(_start(), "改成四个人", turn=1, now=NOW)
+    assert stack.structure.people == 4
+    assert "unresolved.1" not in stack.provenance
+
+
+def test_routed_utterance_is_not_unresolved():
+    stack = constraint.update(_start(), "把清蒸鲈鱼换掉", turn=1, now=NOW, routed=True)
+    assert "unresolved.1" not in stack.provenance
+
+
 def test_extract_does_not_mistake_one_person_for_head_count():
     found = constraint.extract("一个人想吃辣，一个人一点辣都不想碰。").found
     assert all(f.path != "structure.people" for f in found)
@@ -772,11 +826,13 @@ def test_reflow_case16_rescales_and_swaps_one_dish_for_fat_loss():
     assert [s.servings for s in second.plan.slots] == [2, 2, 2]
 
 
-def test_reflow_case18_more_guests_only_rescales():
+def test_reflow_case18_more_guests_rescales_and_asks_for_more_dishes():
+    """「几个人」先按 4 人，改成 6 人后默认菜数跟着变：原菜不动，补槽位（这里候选池没有可补的菜）。"""
     (second,) = _converse(18, [("热菜", "r1"), ("热菜", "r4"), ("汤羹", "r3")])
     assert second.changed_slots == ()
     assert [s.servings for s in second.plan.slots] == [6, 6, 6]
     assert [s.content_hash for s in second.plan.slots] == ["r1", "r4", "r3"]
+    assert second.notes == ("菜数增加了，但暂时没找到合适的菜补上，先按现有菜品安排。",)
 
 
 def test_reflow_case19_adds_efficacy_then_homestyle_changes_nothing():

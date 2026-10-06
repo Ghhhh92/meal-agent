@@ -13,7 +13,7 @@
     不是 —— 另一套出答案的逻辑。回答内容一律由 api/pipeline 给出，
            与 api/app.py 同一条后端路径。Mock 自己不编菜名：编出来的推荐不过
            过敏过滤，评测说「我海鲜过敏」照样会推海鲜。
-           pipeline.BACKEND 未接上时，回答是 pipeline 的骨架响应。
+           启动时由 api/backend.install() 接上真实检索和硬约束过滤。
 
 依赖
     HTTP 层只用 Python 标准库（3.11+）；后端链路需要 pydantic（pip install pydantic）。
@@ -47,7 +47,7 @@ from threading import Event, Thread
 from typing import Any
 
 if __package__:
-    from . import pipeline
+    from . import backend, pipeline
     from .session import rebuild_session_id
     from .session_header import decode_session_header, encode_session_header
     from .streaming import HEARTBEAT, MIDSTREAM_NOTE, SentenceBuffer
@@ -55,7 +55,7 @@ else:
     # 保留 python api/mock_server.py 的直接启动方式：
     # 把仓库根目录放进 sys.path，复用 api/ 下的会话规则和后端链路，不另写一份。
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from api import pipeline
+    from api import backend, pipeline
     from api.session import rebuild_session_id
     from api.session_header import decode_session_header, encode_session_header
     from api.streaming import HEARTBEAT, MIDSTREAM_NOTE, SentenceBuffer
@@ -408,11 +408,10 @@ def main(argv: list[str] | None = None) -> int:
     # 后端链路的降级、异常走 logging，统一打到 stderr，和请求日志一个前缀
     logging.basicConfig(level=logging.INFO, format="[mock] %(levelname)s %(name)s: %(message)s")
 
+    backend.install()
     server = MockServer((args.host, args.port), MockHandler)
     host, port = server.server_address[0], server.server_address[1]
     print(f"[mock] 已启动 http://{host}:{port}")
-    if pipeline.BACKEND is None:
-        print("[mock] 后端未接入（pipeline.BACKEND 为 None），回答为骨架响应")
     print(f"[mock] 自检：curl http://127.0.0.1:{port}/healthz")
     print(f"[mock] 从别的机器测：curl http://<公网IP>:{port}/healthz")
     try:

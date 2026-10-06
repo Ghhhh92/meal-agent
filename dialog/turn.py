@@ -2,7 +2,8 @@
 
     取到上一轮的栈（没有就新建，或从历史消息重放重建）
     → router 判意图 → dialog/constraint 合并本句条件
-    → 还没有方案：solver 出第一版；已有方案：dialog/patch 只改受影响的槽位
+    → 还没有方案：solver 出第一版（菜数口径见 dialog/dishes），再按 dialog/patch 的规则补正向诉求；
+      已有方案：dialog/patch 只改受影响的槽位
     → 返回新栈，由调用方存回会话存储
 
 候选菜和硬约束校验都从参数 Backend 传入：检索归 B（retrieval/），硬约束过滤与校验归 E（verify/）。
@@ -19,11 +20,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from dialog import constraint, patch
-from dialog.router import Route, route
+from dialog import constraint, dishes, patch
+from dialog.router import Intent, Route, route
 from solver.compose import compose_plan
 from solver.schema import (
+    Conflict,
     ConstraintStack,
+    GlobalMetrics,
     PlanSlot,
     PlanVersion,
     RecipeCard,
@@ -36,6 +39,8 @@ from solver.scoring import score_candidates
 CandidatePool = Callable[[ConstraintStack], Sequence[RecipeCard]]
 
 NO_DISH_NOTE = "菜谱库里暂时没有同时满足这些条件的菜，可以放宽一个条件再试试。"
+# router 已经认出的换菜、否定、回溯：这类话抽不到条件是正常的，不记进未解析。
+_ROUTED = frozenset({Intent.PARTIAL_REPLACE, Intent.PLAN_REJECT, Intent.ROLLBACK})
 
 
 @dataclass(frozen=True)
@@ -77,7 +82,7 @@ def advance(
 
     current = stack.plan_versions[-1].slots if stack.plan_versions else []
     r = route(utterance, [s.dish_name for s in current])
-    after = constraint.update(stack, utterance, turn=turn, now=now)
+    after = constraint.update(stack, utterance, turn=turn, now=now, routed=r.intent in _ROUTED)
     after.meta.trace_id = trace_id
 
     if not stack.plan_versions:
@@ -131,15 +136,46 @@ def sources(backend: Backend) -> patch.Sources:
 
 def _first_plan(stack: ConstraintStack, r: Route, backend: Backend) -> TurnResult:
     scored = score_candidates(list(backend.pool(stack)), stack)
-    meal = compose_plan(scored, stack, version=1)
-    stack.conflicts = meal.conflicts
+    # 用户没说菜数时按 dialog/dishes 的默认值出菜，后面改人数、餐次时 patch 用同一份口径。
+    # 默认值只放进交给 compose 的视图，不写进栈。
+    structure = stack.structure
+    view = stack
+    if dishes.explicit_count(structure) is None:
+        count = dishes.default_count(structure)
+        view = stack.model_copy(update={"structure": structure.model_copy(update={"dish_count": count})})
+    meal = compose_plan(scored, view, version=1)
+    conflicts = meal.conflicts
+    if not meal.slots and structure.role_plan and scored:
+        # 「四菜一汤」一个角色都凑不齐时整桌为空，等于阻塞（契约 §5.1）。按同样的菜数不分角色出，并说明。
+        loose = stack.model_copy(
+            update={"structure": structure.model_copy(update={"role_plan": {}})}
+        )
+        meal = compose_plan(scored, loose, version=1)
+        conflicts = [*stack.conflicts, _role_fallback(stack, len(meal.slots))]
+    stack.conflicts = conflicts
     if not meal.slots:
         return TurnResult(stack, r, None, notes=(NO_DISH_NOTE,))
+    slots, notes = patch.satisfy_wants(stack, list(meal.slots), sources(backend))
     plan = PlanVersion(
         version=1,
         turn=stack.meta.turn,
-        slots=meal.slots,
-        global_metrics=meal.global_metrics,
+        slots=slots,
+        global_metrics=meal.global_metrics if slots == meal.slots else GlobalMetrics(),
     )
     stack.plan_versions = [plan]
-    return TurnResult(stack, r, plan, changed_slots=tuple(s.slot_id for s in plan.slots))
+    return TurnResult(
+        stack, r, plan, changed_slots=tuple(s.slot_id for s in plan.slots), notes=tuple(notes)
+    )
+
+
+def _role_fallback(stack: ConstraintStack, count: int) -> Conflict:
+    wanted = "、".join(f"{role}{n}道" for role, n in stack.structure.role_plan.items())
+    return Conflict(
+        conflict_id=f"dialog-role-fallback:{stack.meta.turn}",
+        kind="resource",
+        parties=["structure.role_plan", "candidates.available"],
+        detected_at_turn=stack.meta.turn,
+        resolution="explained",
+        resolution_note=f"菜谱库里凑不齐{wanted}，先按{count}道菜给出方案，没有区分菜和汤。",
+        must_surface=True,
+    )
