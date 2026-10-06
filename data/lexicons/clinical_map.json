@@ -1,8 +1,8 @@
 {
-  "_说明": "特殊人群 → 临床约束 + 禁忌食材（契约 §4）。高血压、高血糖取自 contracts/constraint_stack.md §7.1；高尿酸按低嘌呤饮食的常规口径；孕妇、备孕、哺乳期按契约 §8 第 2 条须专业核对后再填，暂为空。全部待 B、C 复核。",
-  "高血压": { "clinical": { "sodium": "strict_low" }, "forbidden_ingredients": [] },
-  "高血糖": { "clinical": { "sugar": "low" }, "forbidden_ingredients": [] },
-  "高尿酸": { "clinical": { "purine": "low" }, "forbidden_ingredients": [] },
+  "_说明": "特殊人群 → 临床约束 + 禁忌食材（契约 §4）。高血压、高血糖取自 contracts/constraint_stack.md §7.1；高尿酸按低嘌呤饮食的常规口径；孕妇、备孕、哺乳期按契约 §8 第 2 条须专业核对后再填，暂为空。全部待 B、C 复核。⚠️ 2026-10-06 实测补充：nutrition_tendency 六维在 2000 张真实卡片上**全为 null** → clinical 的 sodium/sugar/purine 阈值判定实际无法执行（hard_filter 取不到倾向值即放行），故先补 forbidden_ingredients 兜底。清单只收「显性特征食材」的**归一名**（= 卡片 ingredients.normalized 的实际取值），刻意**不含 盐 / 生抽 / 老抽 / 酱油 / 蚝油 / 鸡精 / 味精**（覆盖 1000+ 道，禁了池子清零），也**不含已归一到「猪肉」的加工肉**（火腿/香肠/培根/腊肉… 归一名都是「猪肉」，列原名无效）。高血压此处只是「腌腊咸货 + 高钠海产」的近似口径，真正的低钠应等 nutrition_tendency 补齐后走阈值；待 B、C 复核。",
+  "高血压": { "clinical": { "sodium": "strict_low" }, "forbidden_ingredients": ["榨菜", "咸菜", "咸鱼", "腐乳", "红腐乳", "豆瓣酱", "郫县豆瓣酱", "红油豆瓣酱", "紫菜", "干海带", "海带结", "咸蛋黄", "熟咸蛋黄", "奥尔良腌料", "方便面"] },
+  "高血糖": { "clinical": { "sugar": "low" }, "forbidden_ingredients": ["糖", "蜂蜜", "麦芽糖", "转化糖浆", "焦糖酱", "蜜枣", "蜜豆", "果酱", "蓝莓果酱", "糖桂花", "冬瓜糖"] },
+  "高尿酸": { "clinical": { "purine": "low" }, "forbidden_ingredients": ["虾", "蟹", "牡蛎", "蛤蜊", "扇贝", "干贝", "鲍鱼", "鱿鱼", "章鱼", "墨鱼", "蚝油", "猪肝", "猪肚", "猪腰", "肥肠", "鸡肝", "鸭肝", "牛肚", "高汤", "浓汤", "浓汤宝", "肉汤", "排骨汤", "啤酒", "香菇", "干香菇", "鲜香菇", "水发香菇", "芦笋", "黄豆芽", "绿豆芽"] },
   "孕妇": { "clinical": {}, "forbidden_ingredients": [] },
   "备孕": { "clinical": {}, "forbidden_ingredients": [] },
   "哺乳期": { "clinical": {}, "forbidden_ingredients": [] }

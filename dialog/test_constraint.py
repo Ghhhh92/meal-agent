@@ -371,10 +371,16 @@ def test_initial_stack_from_profile_3():
             "体检指标",
         ],
     }
+    # 2026-10-06：clinical_map 的高血压/高血糖已填 forbidden_ingredients，它们会并入 hard
+    # （故 clinical_source 见下），这里动态取期望，顺序 = 合并顺序（先高血压、后高血糖）。
+    clinical = constraint.load_data().clinical_map
     assert stack.hard.model_dump() == {
         "allergens": ["花生"],
         "allergen_source": ["花生"],
-        "forbidden_ingredients": [],
+        "forbidden_ingredients": [
+            *clinical["高血压"].forbidden_ingredients,
+            *clinical["高血糖"].forbidden_ingredients,
+        ],
         "forbidden_tags": [],
         "clinical": {"sodium": "strict_low", "sugar": "low"},
         "clinical_source": {"sodium": "特殊人群:高血压", "sugar": "特殊人群:高血糖"},
@@ -450,7 +456,15 @@ def test_profile_field_aliases_and_string_values():
     data = _data_with({"id": 7, "慢性疾病": "高尿酸", "过敏原": "花生、虾", "忌口": ["香菜"]})
     stack = _start(7, data)
     assert stack.hard.allergens == ["花生", "虾"]
-    assert stack.hard.forbidden_ingredients == ["香菜"]
+    # 2026-10-06：档案「慢性疾病:高尿酸」→ clinical_map 的禁忌食材并入 hard。
+    # 「干贝 / 蚝油」会被同义归一到「扇贝 / 牡蛎」后去重，故这里列合并后的实际值。
+    assert stack.hard.forbidden_ingredients == [
+        "香菜",
+        "虾", "蟹", "牡蛎", "蛤蜊", "扇贝", "鲍鱼", "鱿鱼", "章鱼", "墨鱼",
+        "猪肝", "猪肚", "猪腰", "肥肠", "鸡肝", "鸭肝", "牛肚",
+        "高汤", "浓汤", "浓汤宝", "肉汤", "排骨汤", "啤酒",
+        "香菇", "干香菇", "鲜香菇", "水发香菇", "芦笋", "黄豆芽", "绿豆芽",
+    ]
     assert stack.hard.clinical == {"purine": "low"}
     assert stack.hard.clinical_source == {"purine": "慢性疾病:高尿酸"}
     assert stack.profile_ref.raw_fields_seen == ["慢性疾病", "过敏原", "忌口"]
@@ -481,7 +495,13 @@ def test_allergies_and_dislikes_from_conversation_accumulate():
 
     assert first.hard.allergens == ["花生", "虾"]
     assert first.hard.allergen_source == ["花生", "虾"]
-    assert first.hard.forbidden_ingredients == ["香菜"]
+    # 2026-10-06：档案 3（高血压 + 高血糖）的 clinical 禁忌食材会并入 hard，故不再是空表。
+    clinical = constraint.load_data().clinical_map
+    assert first.hard.forbidden_ingredients == [
+        *clinical["高血压"].forbidden_ingredients,
+        *clinical["高血糖"].forbidden_ingredients,
+        "香菜",
+    ]
     assert first.provenance["hard.allergens.虾"].model_dump() == {
         "turn": 1,
         "utterance": "我对虾过敏",
