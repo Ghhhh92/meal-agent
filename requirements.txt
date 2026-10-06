@@ -1,0 +1,17 @@
+# 运行 / CI 依赖 —— 与 pyproject.toml 的 [project].dependencies 对齐。
+#
+# 只列仓库代码真正 import 的第三方包：
+#   pydantic  solver/schema.py（约束栈的唯一建模工具）
+#   fastapi   api/app.py 的 ASGI 应用
+#   uvicorn   api/app.py 与 scripts/run_dialogue_cases.py 的 __main__ 启动
+#   httpx     fastapi TestClient（api/test_app.py 等）
+#
+# 暂不列入：jieba / rank_bm25 —— 目前仓库里没有任何 import，加了只会拖慢 CI。
+#
+# 备注：生产路径 api/mock_server.py 用的是标准库 http.server，实际只需要 pydantic。
+#      本文件主要供 CI 的 hard-constraint-gate job 安装依赖用（ci.yml 第 82 行）。
+
+pydantic~=2.9
+fastapi~=0.115
+uvicorn[standard]~=0.32
+httpx~=0.28
