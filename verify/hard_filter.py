@@ -15,7 +15,12 @@ from dataclasses import dataclass
 from typing import Literal
 
 from solver.schema import ConstraintStack, HardConstraints, RecipeCard
-from verify.allergen_match import AllergenTables, allergen_hits, expand_allergens
+from verify.allergen_match import (
+    AllergenTables,
+    allergen_hits,
+    expand_allergens,
+    load_tables,
+)
 
 ViolationKind = Literal["allergen", "forbidden_ingredient", "forbidden_tag", "clinical"]
 
@@ -56,8 +61,23 @@ DEFAULT_TAG_EVIDENCE: Mapping[str, TagEvidence] = {
     "spicy": TagEvidence(
         labels=frozenset({"辣", "微辣", "微微辣", "香辣", "麻辣", "酸辣", "甜辣", "鲜辣"}),
         name_words=("辣", "椒麻"),
+        # 词表按全量 2000 卡实际出现的辣源食材归一值对齐（「不吃辣」的召回证据）。
+        # 「青椒 / 彩椒 / 甜椒」等不辣品种**故意不收**，避免误伤「青椒炒肉」这类家常菜。
         ingredients=frozenset(
-            {"辣椒", "干辣椒", "小米辣", "剁椒", "泡椒", "辣酱", "辣椒油", "辣椒粉"}
+            {
+                "辣椒", "干辣椒", "干辣椒段", "干红辣椒", "辣椒段",
+                "辣椒粉", "红辣椒粉", "辣椒面", "辣椒碎",
+                "辣椒油", "豆豉辣椒油",
+                "辣椒酱", "红辣椒酱", "香辣酱", "蒜蓉辣椒酱", "黄灯笼辣椒酱",
+                "韩式辣椒酱", "韩式辣酱", "甜辣酱", "泰式甜辣酱", "番茄辣酱",
+                "小米辣", "小米椒", "小米椒圈", "小米椒碎",
+                "朝天椒", "红辣椒", "小红辣椒", "新鲜小红辣椒", "红尖椒",
+                "尖椒", "青尖椒", "杭椒", "线椒", "青线椒",
+                "辣椒丝", "红辣椒丝",
+                "剁椒", "红剁椒", "青剁椒", "剁椒酱", "泡椒",
+                "辣酱", "辣豆瓣酱", "红油豆瓣酱", "豆瓣酱", "郫县豆瓣酱",
+                "干辣椒丝", "干红辣椒段", "朝天椒末", "红小米椒", "红辣椒块", "青红辣椒",
+            }
         ),
     ),
     "alcohol": TagEvidence(
@@ -95,11 +115,29 @@ def violations_for_card(
         )
 
     if hard.forbidden_ingredients:
-        ingredient_names = {i.normalized or i.name for i in card.ingredients}
+        # 忌口 / 临床禁忌食材：**只做同义归一（alias 表），不做上位展开**。
+        # 展开是给过敏原用的（海鲜 ⊇ 虾蟹贝）；用到忌口上会明显过度——
+        # 「豆瓣酱」→ alias →「大豆」→ 展开成「豆制品 / 黄豆」，「炼乳」→「奶」→「牛奶」，
+        # 于是「忌一样食材」变成「禁一整类」。
+        # 归一是必需的：B 的 ingredient_dict 大多是恒等映射（「虾仁」→「虾仁」），
+        # 不查 alias 就永远匹配不到「虾」（改这里之前召回仅 4%，漏 138 道含虾）。
+        # 词表里没有的原样保留，所以它仍是精确匹配，不会退化成子串匹配
+        # （子串会把「蟹味菇」判成「蟹」、「鸡粉」判成「鸡蛋」）。
+        tables = tables or load_tables()
+        names = {
+            tables.alias.get(i.normalized or i.name, i.normalized or i.name)
+            for i in card.ingredients
+        }
+        names |= {tables.alias.get(entry, entry) for entry in card.allergens}
         for item in hard.forbidden_ingredients:
-            if item in ingredient_names:
+            normalized = tables.alias.get(item, item)
+            if normalized in names:
                 violations.append(
-                    Violation(kind="forbidden_ingredient", constraint=item, evidence=item)
+                    Violation(
+                        kind="forbidden_ingredient",
+                        constraint=item,
+                        evidence=normalized,
+                    )
                 )
 
     if hard.forbidden_tags:

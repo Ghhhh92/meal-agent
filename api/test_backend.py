@@ -84,13 +84,13 @@ def test_app_startup_installs_backend(monkeypatch):
         assert pipeline.BACKEND is not None
 
 
-# ── 忌口漏过滤（等 E 修 verify/hard_filter）──────────────────────────────────
-# verify 判忌口时拿忌口词和配料名做完全相等比较，B 的配料 normalized 又没归一，
-# 「不吃虾」滤不掉「虾仁」「小龙虾」，「不吃猪肉」滤不掉「猪肉末」。
-# 不吃辣的证据词表只收了几种写法，「小米椒」「红辣椒」「朝天椒」漏过。
-# strict：E 修好后这几条会意外通过并报错，那时删掉 xfail 标记，留作回归测试。
-
-LEAK = "verify 忌口精确匹配漏过滤，待 E 修 verify/hard_filter"
+# ── 忌口回归（2026-10-06 已修复，原为 xfail(strict)）────────────────────────
+# 修复前：verify 判忌口拿忌口词和配料名做**完全相等**比较，而 B 的配料 normalized
+# 大多是恒等映射 → 「不吃虾」滤不掉「虾仁」「小龙虾」，「不吃猪肉」滤不掉「猪肉末」；
+# 「不吃辣」的证据词表只收了几种写法，「小米椒」「朝天椒」「干红辣椒段」漏过。
+# 修复：forbidden 分支改走 allergen_match.allergen_hits（归一 + 上位展开 + 精确匹配），
+# 并补齐 allergen_alias.json 的猪肉部位/虾制品别名与 spicy 证据词表。
+# 这三条从 xfail(strict) 转为**常驻回归测试**。
 
 
 def _pool_after(utterance):
@@ -104,7 +104,6 @@ def _leaked(cards, words):
     return sorted({c.name for c in cards for i in c.ingredients if any(w in i.name for w in words)})
 
 
-@pytest.mark.xfail(reason=LEAK, strict=True)
 @pytest.mark.parametrize(
     ("utterance", "words"),
     [
