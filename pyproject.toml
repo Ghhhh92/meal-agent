@@ -65,6 +65,6 @@ ignore = [
 "data/build/*.py" = ["E", "B"]
 
 [tool.pytest.ini_options]
-testpaths = ["solver/tests", "eval", "verify", "api", "dialog"]
+testpaths = ["solver/tests", "eval", "verify", "api", "dialog", "retrieval"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-q"
