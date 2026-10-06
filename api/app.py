@@ -137,16 +137,21 @@ async def chat_completions(request: Request) -> Any:
 
     session_id, source = resolve_session(body, request.headers)
     headers = {"X-Session-Id": encode_session_header(session_id)}
+    # 健康档案编号（契约 §4.1）：原样透传，合法性与 1–50 范围由 dialog 层校验。
+    # 不传即 None —— 只靠对话内容工作，这是官方用例走的主路径。
+    profile_id = body.get("profile_id")
 
     if body.get("stream") is True:
         headers.update({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         return StreamingResponse(
-            _event_stream(messages, session_id, trace_id),
+            _event_stream(messages, session_id, trace_id, profile_id),
             media_type="text/event-stream; charset=utf-8",
             headers=headers,
         )
 
-    text, degraded = await asyncio.to_thread(pipeline.answer_text, messages, session_id, trace_id)
+    text, degraded = await asyncio.to_thread(
+        pipeline.answer_text, messages, session_id, trace_id, profile_id
+    )
     return JSONResponse(
         {
             "id": new_completion_id(),
@@ -182,8 +187,8 @@ def _messages_ok(messages: Any) -> bool:
 _END = object()
 
 
-def _open_pieces(messages: list[Any], session_id: str) -> Any:
-    return iter(pipeline.answer(messages, session_id).pieces)
+def _open_pieces(messages: list[Any], session_id: str, profile_id: Any = None) -> Any:
+    return iter(pipeline.answer(messages, session_id, profile_id).pieces)
 
 
 async def _wait_with_heartbeat(fn: Callable[..., Any], *args: Any, out: list[Any]) -> AsyncIterator[str]:
@@ -197,13 +202,17 @@ async def _wait_with_heartbeat(fn: Callable[..., Any], *args: Any, out: list[Any
     out.append(fut)
 
 
-async def _event_stream(messages: list[Any], session_id: str, trace_id: str) -> AsyncIterator[str]:
+async def _event_stream(
+    messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None
+) -> AsyncIterator[str]:
     base = chunk_base(new_completion_id(), int(time.time()), MODEL_NAME)
     yield sse(role_chunk(base))
 
     # 1. 启动后端，拿到片段迭代器
     box: list[Any] = []
-    async for beat in _wait_with_heartbeat(_open_pieces, messages, session_id, out=box):
+    async for beat in _wait_with_heartbeat(
+        _open_pieces, messages, session_id, profile_id, out=box
+    ):
         yield beat
     try:
         pieces = box[0].result()

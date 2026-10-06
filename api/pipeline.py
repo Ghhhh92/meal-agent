@@ -55,8 +55,13 @@ class Reply:
     degraded: bool = False
 
 
-def answer(messages: list[Any], session_id: str) -> Reply:
-    """给定对话记录和会话 ID，返回回答。"""
+def answer(messages: list[Any], session_id: str, profile_id: Any = None) -> Reply:
+    """给定对话记录和会话 ID，返回回答。
+
+    profile_id 是请求里的健康档案编号（1–50，可选）。它只在**新建约束栈**时生效
+    （``dialog/constraint.initial_stack``）：编号的合法性与范围校验在那里做，
+    这里原样透传，不自己判——非法值按契约 §4.4 步骤 3 忽略，保留已有绑定。
+    """
     backend = BACKEND
     if backend is None:
         return _skeleton(messages)
@@ -70,10 +75,21 @@ def answer(messages: list[Any], session_id: str) -> Reply:
     stack = _load(store, session_id, history=users[:-1])
     if stack is None:
         stack = turn.rebuild(
-            users[:-1], backend, session_id=session_id, trace_id=trace_id, now=now
+            users[:-1],
+            backend,
+            session_id=session_id,
+            trace_id=trace_id,
+            now=now,
+            profile_id=profile_id,
         )
     result = turn.advance(
-        stack, utterance, backend, session_id=session_id, trace_id=trace_id, now=now
+        stack,
+        utterance,
+        backend,
+        session_id=session_id,
+        trace_id=trace_id,
+        now=now,
+        profile_id=profile_id,
     )
     store.save(
         session_id,
@@ -87,13 +103,15 @@ def answer(messages: list[Any], session_id: str) -> Reply:
     return Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
 
 
-def answer_text(messages: list[Any], session_id: str, trace_id: str) -> tuple[str, bool]:
+def answer_text(
+    messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None
+) -> tuple[str, bool]:
     """一次拿到整段回答，返回 (文本, 是否降级)。出任何错、或回答为空，都换成兜底回答。
 
     api/app.py 和 api/mock_server.py 的非流式分支都走这里，降级规则只有这一份。
     """
     try:
-        reply = answer(messages, session_id)
+        reply = answer(messages, session_id, profile_id)
         text = "".join(str(p) for p in reply.pieces)
     except Exception:
         log.exception("后端处理失败，已降级 trace_id=%s", trace_id)

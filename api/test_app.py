@@ -125,11 +125,14 @@ def test_invalid_messages_400(messages):
 # ── 降级：后端出错也必须 200 + 可用内容 ──────────────────────────────────────
 
 
-def _boom(messages, session_id):
+# 下面这些替身都多接一个可选参数 profile_id：pipeline.answer 自 2026-10-06 起多了这个
+# 形参（P0-0 修复：健康档案编号要透传到会话层）。实参按位置传，替身自己不消费它，
+# 加它只是为了让替身跟上签名，断言的意图一字未改。
+def _boom(messages, session_id, profile_id=None):
     raise RuntimeError("后端炸了")
 
 
-def _broken_midway(messages, session_id):
+def _broken_midway(messages, session_id, profile_id=None):
     def gen():
         yield "为您推荐咸肉蒸蛋。"
         yield "另外"
@@ -165,13 +168,13 @@ def test_stream_midway_error_still_finishes(monkeypatch):
 
 
 def test_empty_reply_is_never_blank(monkeypatch):
-    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=iter([])))
+    monkeypatch.setattr(pipeline, "answer", lambda m, s, profile_id=None: Reply(pieces=iter([])))
     _, lines = _stream({"stream": True, "messages": MSGS})
     assert _content(_data_chunks(lines)) == pipeline.fallback_text()
 
 
 def test_heartbeat_when_backend_is_slow(monkeypatch):
-    def slow(messages, session_id):
+    def slow(messages, session_id, profile_id=None):
         time.sleep(0.3)
         return Reply(pieces=iter(["好的。"]))
 
@@ -188,7 +191,7 @@ def test_heartbeat_when_backend_is_slow(monkeypatch):
 def test_session_header_safe_and_reusable(monkeypatch, field, stream, session_id):
     seen = []
 
-    def answer(messages, sid):
+    def answer(messages, sid, profile_id=None):
         seen.append(sid)
         return Reply(pieces=iter(["好的。 "]))
 
@@ -214,7 +217,7 @@ def test_session_header_safe_and_reusable(monkeypatch, field, stream, session_id
 
 @pytest.mark.parametrize("pieces", [[], [""], ["", ""], [" ", "\n", "\t"], [" " * 100], ["\u3000"]])
 def test_non_stream_empty_reply_is_never_blank(monkeypatch, pieces):
-    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=iter(pieces)))
+    monkeypatch.setattr(pipeline, "answer", lambda m, s, profile_id=None: Reply(pieces=iter(pieces)))
     response = client.post("/v1/chat/completions", json={"messages": MSGS})
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"] == pipeline.fallback_text()
@@ -229,7 +232,7 @@ def test_stream_whitespace_reply_falls_back(monkeypatch, pieces, broken):
         if broken:
             raise RuntimeError("backend interrupted")
 
-    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=generate()))
+    monkeypatch.setattr(pipeline, "answer", lambda m, s, profile_id=None: Reply(pieces=generate()))
     _, lines = _stream({"stream": True, "messages": MSGS})
     chunks = _data_chunks(lines)
     assert _content(chunks).strip() == pipeline.fallback_text()
@@ -240,7 +243,7 @@ def test_stream_whitespace_reply_falls_back(monkeypatch, pieces, broken):
 @pytest.mark.parametrize("stream", [False, True])
 def test_nonblank_reply_preserves_whitespace(monkeypatch, stream):
     pieces = [" " * 50, "好的。", "\n\t"]
-    monkeypatch.setattr(pipeline, "answer", lambda m, s: Reply(pieces=iter(pieces)))
+    monkeypatch.setattr(pipeline, "answer", lambda m, s, profile_id=None: Reply(pieces=iter(pieces)))
     response = client.post("/v1/chat/completions", json={"stream": stream, "messages": MSGS})
     assert response.status_code == 200
     if stream:
