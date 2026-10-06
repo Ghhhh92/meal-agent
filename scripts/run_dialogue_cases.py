@@ -1,7 +1,7 @@
 """把对话用例逐轮喂给 api/pipeline，记录每轮的意图、方案、说明、报错和耗时。
 
-用的是 scripts/local_backend.py 的临时后端（B/E 交付前的本地替身），结果只用来查 dialog/ 和 api/
-的多轮逻辑与性能，不代表正式链路的搭配质量。
+后端和线上一样走 api/backend：B 的检索（retrieval/pool）+ E 的硬约束过滤（verify/）。
+每轮另用用例声明的忌口按配料名子串独立复查一遍，不依赖 pipeline 的约束栈，用来发现漏过滤。
 
     python scripts/run_dialogue_cases.py                  # 官方 20 组 + 自拟用例，三种跑法都跑
     python scripts/run_dialogue_cases.py --cases official --no-stream --no-rebuild
@@ -34,10 +34,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from api import pipeline  # noqa: E402
+from api import backend, pipeline  # noqa: E402
 from dialog import turn  # noqa: E402
 from dialog.session import SessionStore  # noqa: E402
-from scripts.local_backend import build_backend, load_library  # noqa: E402
 
 CASES_JSON = ROOT / "data" / "raw" / "dialogue_cases_20.json"
 
@@ -236,7 +235,6 @@ def summarize_stack(stack: Any) -> dict[str, Any]:
 
 def run_pipeline(cases: list[dict[str, Any]], mode: str, run_tag: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    lib = load_library()
     with Capture() as cap:
         for case in cases:
             messages: list[dict[str, str]] = []
@@ -291,7 +289,7 @@ def run_pipeline(cases: list[dict[str, Any]], mode: str, run_tag: str) -> list[d
                 # 独立安全检查：不看 pipeline 的约束栈，直接拿用例声明过的忌口查配料
                 hits = []
                 for s in slots:
-                    card = lib.lookup(s.recipe_id)
+                    card = backend.lookup(s.recipe_id)
                     names = [i.name for i in card.ingredients] if card else []
                     bad = sorted({w for w in avoid_now for n in names if w in n})
                     if bad:
@@ -470,7 +468,7 @@ def perf_stats(rows: list[dict[str, Any]], key: str) -> dict[str, float]:
 def write_summary(path: Path, records: list[dict[str, Any]], stream: list[dict[str, Any]]) -> None:
     lines = [f"# 对话用例跑批 {datetime.now():%Y-%m-%d %H:%M}", ""]
     lines.append(
-        "后端：scripts/local_backend.py（临时；role/meat_veg/temp 为默认值，几菜几汤与荤素搭配不可测）"
+        "后端：api/backend（retrieval/pool 检索 + verify 硬约束过滤，与线上同一条链路）"
     )
     lines.append("")
     st = [r for r in records if r["mode"] == "stateful"]
@@ -548,8 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     pipeline._store = SessionStore(db_path=tmp / "sessions.db")
 
     t0 = time.perf_counter()
-    pipeline.BACKEND = build_backend()
-    print(f"临时后端就绪：{time.perf_counter() - t0:.2f}s")
+    backend.install()
+    print(f"后端就绪：{time.perf_counter() - t0:.2f}s")
 
     cases = load_cases(args.cases)
     run_tag = uuid.uuid4().hex[:6]

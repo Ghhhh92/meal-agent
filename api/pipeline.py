@@ -8,11 +8,8 @@ answer() 的签名和 Reply 的结构不变，后端怎么换，api/app.py 都�
     按会话 ID 取上一轮的约束栈 → 取不到或和本次消息对不上，就从历史消息重放重建
     → 判意图、合并条件、出方案或最小修改 → 存回会话存储 → 拼成回答
 
-候选菜要靠 B 的检索和 E 的硬约束过滤，两边就绪前 BACKEND 为 None，
-answer() 继续返回骨架响应。不在这里临时写一份过敏原过滤顶上：那会成为第二份实现，
-和 verify/ 分叉（D1 任务卡 E1）。就绪后在启动时设置：
-
-    pipeline.BACKEND = turn.Backend(pool=..., slot_check=..., recipes=...)
+候选菜来自 B 的检索和 E 的硬约束过滤，由 api/backend.install() 在服务启动时装进 BACKEND。
+没装（BACKEND 为 None）时 answer() 返回骨架响应，只用来验证接口形状。
 
 answer() 返回的 pieces 是「一段一段的文字」，将来对接大模型流式输出，
 API 层负责把它们攒成句子再发出去。
@@ -43,7 +40,7 @@ PLACEHOLDER_DISHES = ("咸肉蒸蛋", "蒸菜卷", "红糖姜枣茶")
 # 每次吐出的字数，用来模拟大模型逐段输出，让切句逻辑真正跑起来。
 PLACEHOLDER_PIECE_CHARS = 4
 
-# 检索 + 硬约束过滤的真实实现。为 None 时走骨架响应，见模块说明。
+# 检索 + 硬约束过滤的真实实现，启动时由 api/backend.install() 设置。为 None 时走骨架响应。
 BACKEND: turn.Backend | None = None
 
 CORRECTION_HINT = "想调整口味、人数、忌口，或者换掉哪道菜，直接告诉我。"

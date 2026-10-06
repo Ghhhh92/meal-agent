@@ -15,13 +15,14 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api import pipeline
+from api import backend, pipeline
 from api.session import resolve_session
 from api.session_header import encode_session_header
 from api.streaming import (
@@ -50,7 +51,17 @@ MINIMAL_EXAMPLE = {
 
 log = logging.getLogger("meal-agent.api")
 
-app = FastAPI(title="meal-agent", docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # 启动时接上真实检索和硬约束过滤，并预读菜谱卡片。测试里不进 lifespan，各自注入假后端。
+    backend.install()
+    yield
+
+
+app = FastAPI(
+    title="meal-agent", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+)
 
 
 # ── 错误响应 ────────────────────────────────────────────────────────────────
