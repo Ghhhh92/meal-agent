@@ -146,6 +146,26 @@ EXTRA_CASES: list[dict[str, Any]] = [
         ],
         "avoid": {1: ["牛奶", "奶油", "黄油", "芝士", "奶酪"]},
     },
+    # 官方 20 组里除了「不吃辣」没有忌口，下面补「不吃 X」：走 hard.forbidden_ingredients，
+    # 和过敏走的不是同一条判定，要单独测。
+    {
+        "id": "S9",
+        "note": "忌口（不是过敏）：不吃虾，虾仁、小龙虾都不能上",
+        "user_messages": ["我不吃虾，三菜一汤", "换一道"],
+        "expect": ["constraint_append", "partial_replace"],
+        "avoid": {1: ["虾"]},
+    },
+    {
+        "id": "S10",
+        "note": "多个忌口跨轮累加：葱、香菜，再加猪肉",
+        "user_messages": ["晚饭两个人，不吃葱和香菜", "猪肉也不吃"],
+        "expect": ["constraint_append", "constraint_append"],
+        # 「洋葱」不是葱，不按子串「葱」查
+        "avoid": {
+            1: ["大葱", "小葱", "香葱", "葱花", "葱段", "葱末", "葱白", "香菜"],
+            2: ["猪肉"],
+        },
+    },
 ]
 
 
@@ -467,9 +487,7 @@ def perf_stats(rows: list[dict[str, Any]], key: str) -> dict[str, float]:
 
 def write_summary(path: Path, records: list[dict[str, Any]], stream: list[dict[str, Any]]) -> None:
     lines = [f"# 对话用例跑批 {datetime.now():%Y-%m-%d %H:%M}", ""]
-    lines.append(
-        "后端：api/backend（retrieval/pool 检索 + verify 硬约束过滤，与线上同一条链路）"
-    )
+    lines.append("后端：api/backend（retrieval/pool 检索 + verify 硬约束过滤，与线上同一条链路）")
     lines.append("")
     st = [r for r in records if r["mode"] == "stateful"]
     lines.append("## 性能")

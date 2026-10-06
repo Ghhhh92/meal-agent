@@ -1,6 +1,9 @@
 """api/backend 的接线测试：用真实菜谱卡片和词表，只验证检索和硬约束过滤接对了。"""
 
+import pytest
+
 from api import backend, pipeline
+from dialog import turn
 from retrieval import pool as retrieval
 from solver.schema import ConstraintStack, PlanSlot, SessionMeta
 from verify import expand_allergens, violations_for_card
@@ -68,3 +71,47 @@ def test_install_sets_pipeline_backend(monkeypatch):
     installed = backend.install()
     assert pipeline.BACKEND is installed
     assert installed.recipes("r0001") is not None
+
+
+def test_app_startup_installs_backend(monkeypatch):
+    # 进 lifespan 才会装后端；monkeypatch 负责测完把 BACKEND 还原成 None，不影响别的测试。
+    from fastapi.testclient import TestClient
+
+    from api import app as app_module
+
+    monkeypatch.setattr(pipeline, "BACKEND", None)
+    with TestClient(app_module.app):
+        assert pipeline.BACKEND is not None
+
+
+# ── 忌口漏过滤（等 E 修 verify/hard_filter）──────────────────────────────────
+# verify 判忌口时拿忌口词和配料名做完全相等比较，B 的配料 normalized 又没归一，
+# 「不吃虾」滤不掉「虾仁」「小龙虾」，「不吃猪肉」滤不掉「猪肉末」。
+# 不吃辣的证据词表只收了几种写法，「小米椒」「红辣椒」「朝天椒」漏过。
+# strict：E 修好后这几条会意外通过并报错，那时删掉 xfail 标记，留作回归测试。
+
+LEAK = "verify 忌口精确匹配漏过滤，待 E 修 verify/hard_filter"
+
+
+def _pool_after(utterance):
+    stack = turn.advance(
+        None, utterance, backend.build(), session_id="s-leak", trace_id="t-leak", now=NOW
+    ).stack
+    return backend.candidates(stack)
+
+
+def _leaked(cards, words):
+    return sorted({c.name for c in cards for i in c.ingredients if any(w in i.name for w in words)})
+
+
+@pytest.mark.xfail(reason=LEAK, strict=True)
+@pytest.mark.parametrize(
+    ("utterance", "words"),
+    [
+        ("我不吃虾，三菜一汤", ["虾"]),
+        ("我不吃猪肉，两菜一汤", ["猪肉"]),
+        ("帮我安排晚饭，不吃辣", ["小米椒", "朝天椒", "红辣椒", "干辣椒"]),
+    ],
+)
+def test_forbidden_words_leave_no_matching_ingredient_in_pool(utterance, words):
+    assert _leaked(_pool_after(utterance), words) == []
