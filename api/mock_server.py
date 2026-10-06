@@ -68,7 +68,29 @@ FIRST_TOKEN_MS = int(os.environ.get("MOCK_FIRST_TOKEN_MS", "80"))
 CHUNK_MS = int(os.environ.get("MOCK_CHUNK_MS", "25"))
 HEARTBEAT_SECONDS = 1.5
 
+# 请求体上限。正常请求只有几百字节（最长的官方用例不到 100 字），1 MB 留了三个数量级余量。
+# 必须有：8000 端口已被公网扫描，一条 Content-Length: 2000000000 就能让进程一直读、
+# 把内存吃光（服务器只有 2C2G）。上限判断必须在 rfile.read() **之前**，读下去就晚了。
+MAX_BODY_BYTES = int(os.environ.get("MOCK_MAX_BODY_BYTES", str(1_000_000)))
+
 log = logging.getLogger(__name__)
+
+
+class BodyTooLarge(ValueError):
+    """请求体超过 MAX_BODY_BYTES。
+
+    单独成类只为把"太大"从"JSON 不合法"里分出来（两者都回 400，但 code 不同：
+    PAYLOAD_TOO_LARGE vs 解析失败）。调用方 do_POST 先捕这个，再捕普通 ValueError。
+    """
+
+
+def _profile_id_of(body: dict[str, Any]) -> Any:
+    """取请求里的健康档案编号，原样透传给 pipeline，不做任何校验。
+
+    编号的类型与 1–50 范围由 dialog/constraint.initial_stack 判定（契约 §4.4 步骤 3）：
+    非法值在那边被忽略、并保留已有绑定。这里若自己判一遍，两处口径迟早分叉。
+    """
+    return body.get("profile_id")
 
 
 def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:
@@ -98,7 +120,7 @@ def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:
 
 def _produce_stream(
     messages: list[Any], session_id: str, trace_id: str,
-    events: Queue[tuple[str, Any]], stopped: Event,
+    events: Queue[tuple[str, Any]], stopped: Event, profile_id: Any = None,
 ) -> None:
     """阻塞后端在工作线程里运行；有界队列限制预取，对端断开后停止取片段。"""
     def send(kind: str, value: Any) -> bool:
@@ -114,7 +136,7 @@ def _produce_stream(
     try:
         if stopped.is_set():
             return
-        reply = pipeline.answer(messages, session_id)
+        reply = pipeline.answer(messages, session_id, profile_id)
         pieces = iter(reply.pieces)
         while not stopped.is_set():
             try:
@@ -183,6 +205,30 @@ class MockHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json_body()
+        except BodyTooLarge as exc:
+            # 必须排在 ValueError 之前：BodyTooLarge 是它的子类。
+            # 用 400 而不是 413，是为守住 contracts/api.md §6「请求格式错误返回 400」
+            # 这张表——不新增文档里没有的状态码。D 若认为该回 413，改一个数字即可。
+            # 请求体没读，剩下的字节会被 http.server 当成下一个请求 → 必须关连接。
+            self.close_connection = True
+            self._send_json(
+                400,
+                {
+                    "error": {
+                        "message": str(exc),
+                        "type": "invalid_request_error",
+                        "code": "PAYLOAD_TOO_LARGE",
+                        "param": None,
+                    },
+                    "minimal_example": {
+                        "model": MODEL_NAME,
+                        "stream": True,
+                        "session_id": "case-01",
+                        "messages": [{"role": "user", "content": "晚餐想清淡一点，两个人吃"}],
+                    },
+                },
+            )
+            return
         except ValueError as exc:
             # 请求体不合法 → 400 + 可读信息 + 最小可用示例（契约 §5）
             self._send_json(
@@ -222,12 +268,17 @@ class MockHandler(BaseHTTPRequestHandler):
             return
 
         session_id, source = resolve_session(body, self.headers)
+        # 健康档案编号（契约 §4.1）。不传就是 None —— 系统只靠对话内容工作，
+        # 这是主路径（官方 20 组用例本身就不带档案编号），必须始终可用。
+        profile_id = _profile_id_of(body)
 
         if bool(body.get("stream")):
-            degraded = self._send_stream(messages, session_id, trace_id)
+            degraded = self._send_stream(messages, session_id, trace_id, profile_id)
         else:
             # 非流式收集整段；流式直接消费片段，不能在发送 SSE 前等完整回答。
-            reply, degraded = pipeline.answer_text(messages, session_id, trace_id)
+            reply, degraded = pipeline.answer_text(
+                messages, session_id, trace_id, profile_id
+            )
             self._send_json(
                 200,
                 {
@@ -265,6 +316,12 @@ class MockHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError as exc:
             raise ValueError("Content-Length 不是数字") from exc
+        if length > MAX_BODY_BYTES:
+            # 关键：必须在 read() 之前拦。先读再判断，字节已经进了内存，
+            # 上限判断就成了事后诸葛亮——2C2G 的机器一条请求就够打挂。
+            raise BodyTooLarge(
+                f"请求体 {length} 字节超过上限 {MAX_BODY_BYTES} 字节（正常请求只有几百字节）"
+            )
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             body = json.loads(raw.decode("utf-8"))
@@ -297,7 +354,9 @@ class MockHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n" % len(payload) + payload + b"\r\n")
         self.wfile.flush()
 
-    def _send_stream(self, messages: list[Any], session_id: str, trace_id: str) -> bool:
+    def _send_stream(
+        self, messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None
+    ) -> bool:
         """SSE 流式响应。分块结构与 contracts/api.md §4.2 完全一致。"""
         completion_id = f"chatcmpl-mock-{trace_id}"
         base = {
@@ -321,7 +380,7 @@ class MockHandler(BaseHTTPRequestHandler):
         stopped = Event()
         worker = Thread(
             target=_produce_stream,
-            args=(messages, session_id, trace_id, events, stopped),
+            args=(messages, session_id, trace_id, events, stopped, profile_id),
             daemon=True,
         )
         buf = SentenceBuffer()

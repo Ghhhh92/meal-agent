@@ -6,6 +6,7 @@ api/app.py 和 api/mock_server.py 启动时调用 install()，装进 pipeline.BA
 出方案前过滤候选池（pool）和改菜时逐道复查（slot_check）走的是同一份代码，不在这里另写。
 """
 
+import logging
 from collections.abc import Mapping, Sequence
 from functools import cache
 
@@ -15,15 +16,27 @@ from retrieval import pool as retrieval
 from solver.schema import ConstraintStack, PlanSlot, RecipeCard
 from verify import filter_candidates, violations_for_card
 
+log = logging.getLogger(__name__)
+
 
 def build() -> turn.Backend:
     return turn.Backend(pool=candidates, slot_check=slot_ok, recipes=lookup)
 
 
-def install() -> turn.Backend:
-    """装进 pipeline.BACKEND，并预读菜谱卡片，免得第一个请求现读 2000 张卡片拖慢首 Token。"""
-    _cards_by_id()
-    backend = build()
+def install() -> turn.Backend | None:
+    """装进 pipeline.BACKEND，并预读菜谱卡片，免得第一个请求现读 2000 张卡片拖慢首 Token。
+
+    装不上**不抛异常**：卡片文件损坏、字段与契约不符时，退回骨架响应也比进程起不来强。
+    崩在启动阶段 = 整场比赛没有可访问的 API（架构 v1.0 §0 红线 R3：0 分来自超时和报错，
+    不来自答案不完美）。返回 None 表示没装上；pipeline.BACKEND 才是唯一开关，
+    失败时不动它，避免把已经装好的后端覆盖掉。
+    """
+    try:
+        _cards_by_id()
+        backend = build()
+    except Exception:
+        log.exception("菜谱卡片读取或后端构建失败，降级为骨架响应（接口继续可用）")
+        return None
     pipeline.BACKEND = backend
     return backend
 

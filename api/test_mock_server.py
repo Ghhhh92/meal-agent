@@ -14,10 +14,20 @@ from dialog.test_turn import FakeBackend
 
 @pytest.fixture
 def mock_address(monkeypatch):
+    # 替身多接一个可选参数 profile_id：pipeline.answer / answer_text 自 2026-10-06 起多了这个
+    # 形参（P0-0 修复：健康档案编号要透传到会话层）。实参按位置传，替身自己不消费它。
     monkeypatch.setattr(mock_server, "FIRST_TOKEN_MS", 0)
     monkeypatch.setattr(mock_server, "CHUNK_MS", 0)
-    monkeypatch.setattr(mock_server.pipeline, "answer_text", lambda messages, sid, trace: (sid, False))
-    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=iter([sid])))
+    monkeypatch.setattr(
+        mock_server.pipeline,
+        "answer_text",
+        lambda messages, sid, trace, profile_id=None: (sid, False),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "answer",
+        lambda messages, sid, profile_id=None: pipeline.Reply(pieces=iter([sid])),
+    )
     yield from _serve()
 
 
@@ -177,7 +187,7 @@ def test_mock_answers_through_pipeline_and_respects_allergy(live_mock, stream):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_mock_degrades_when_pipeline_raises(live_mock, monkeypatch, stream):
-    def boom(messages, session_id):
+    def boom(messages, session_id, profile_id=None):
         raise RuntimeError("backend down")
 
     monkeypatch.setattr(pipeline, "answer", boom)
@@ -216,7 +226,7 @@ def test_mock_stream_sends_content_and_heartbeats_before_backend_finishes(
         entered.set()
         assert release.wait(5), "测试后端未被释放"
 
-    def answer(messages, sid):
+    def answer(messages, sid, profile_id=None):
         if blocked_at == "startup":
             wait()
 
@@ -254,7 +264,9 @@ def test_mock_stream_sends_content_and_heartbeats_before_backend_finishes(
 
 @pytest.mark.parametrize("text", ["", " \n\t"])
 def test_mock_empty_stream_degrades(mock_address, monkeypatch, text):
-    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=iter([text])))
+    monkeypatch.setattr(
+        pipeline, "answer", lambda messages, sid, profile_id=None: pipeline.Reply(pieces=iter([text]))
+    )
     reply = _chat(mock_address, [{"role": "user", "content": "晚饭"}], stream=True)
     assert reply.strip() == pipeline.fallback_text()
 
@@ -264,7 +276,9 @@ def test_mock_stream_preserves_partial_content_on_failure(mock_address, monkeypa
         yield "已经生成的内容"
         raise RuntimeError("generation failed")
 
-    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=pieces()))
+    monkeypatch.setattr(
+        pipeline, "answer", lambda messages, sid, profile_id=None: pipeline.Reply(pieces=pieces())
+    )
     reply = _chat(mock_address, [{"role": "user", "content": "晚饭"}], stream=True)
     assert reply.startswith("已经生成的内容")
     assert "后续内容生成出了点问题" in reply
@@ -286,7 +300,9 @@ def test_mock_stream_worker_stops_when_output_queue_is_full(monkeypatch):
         finally:
             closed.set()
 
-    monkeypatch.setattr(pipeline, "answer", lambda messages, sid: pipeline.Reply(pieces=pieces()))
+    monkeypatch.setattr(
+        pipeline, "answer", lambda messages, sid, profile_id=None: pipeline.Reply(pieces=pieces())
+    )
     worker = Thread(target=mock_server._produce_stream, args=([], "s", "trace", events, stopped))
     worker.start()
     try:
