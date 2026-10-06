@@ -24,7 +24,14 @@
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
+
+try:  # Python 3.11+
+    from enum import StrEnum
+except ImportError:  # Python 3.10：StrEnum 是 3.11 新增，服务器运行环境就是 3.10
+    from enum import Enum
+
+    class StrEnum(str, Enum):  # noqa: UP042 - 3.10 兼容垫片，实现照抄 3.11 的 enum.StrEnum
+        __str__ = str.__str__
 
 
 class Intent(StrEnum):
