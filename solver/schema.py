@@ -224,6 +224,7 @@ class RecipeCard(ContractModel):
     role: RecipeRole = "其他"
     allergens: list[str] = Field(default_factory=list)
     nutrition_tendency: dict[str, NutritionScore | None] = Field(default_factory=dict)
+    retrieval_score: float = Field(default=0.0, allow_inf_nan=False)
 
 
 class ScoredRecipe(ContractModel):

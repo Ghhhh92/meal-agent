@@ -4,6 +4,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from solver.preferences import preference_components
 from solver.schema import ConstraintStack, RecipeCard
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -54,21 +55,7 @@ def _score(card: RecipeCard, stack: ConstraintStack) -> float:
         if term in text:
             score += 3.0 * weight
 
-    for term, weight in stack.soft.cuisine_pref.items():
-        if term in text:
-            score += 3.0 * weight
-
-    for term in stack.soft.efficacy:
-        if term in text:
-            score += 2.0
-
-    for term in stack.soft.texture:
-        if term in text:
-            score += 2.0
-
-    meal_slot = stack.structure.meal_slot
-    if meal_slot != "未指定" and meal_slot in card.raw_label:
-        score += 2.5
+    score += sum(preference_components(card, stack).values())
 
     if stack.structure.role_plan.get(card.role, 0) > 0:
         score += 1.5
@@ -89,14 +76,17 @@ def _score(card: RecipeCard, stack: ConstraintStack) -> float:
 
 def candidates(stack: ConstraintStack) -> list[RecipeCard]:
     """返回按相关度排序的候选卡片流；空池时返回 []。"""
-    cards = list(_load_cards())
+    cards = [
+        card.model_copy(update={"retrieval_score": _score(card, stack)}) for card in _load_cards()
+    ]
     if not cards:
         return []
 
     return sorted(
         cards,
-        key=lambda card: (-_score(card, stack), card.dish_id),
+        key=lambda card: (-card.retrieval_score, card.dish_id),
     )
+
 
 # 契约兼容别名
 pool = candidates

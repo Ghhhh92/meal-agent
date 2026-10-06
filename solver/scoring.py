@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from solver.preferences import preference_components
 from solver.schema import ConstraintStack, RecipeCard, ScoredRecipe
 
 # Match D's label vocabulary; these are soft scoring signals, not safety rules.
@@ -40,33 +41,13 @@ def _taste_signal(card: RecipeCard, dimension: str) -> int:
     return 0
 
 
-def _ratio_score(target: str, value: str, categories: tuple[str, str]) -> float:
-    if value not in categories:
-        return 0.0
-    try:
-        a, b = (int(part) for part in target.split(":"))
-    except (TypeError, ValueError):
-        return 0.0
-    if a < 0 or b < 0 or a + b == 0:
-        return 0.0
-    share = (a if value == categories[0] else b) / (a + b)
-    return 4.0 * (2.0 * share - 1.0)
-
-
 def _components(card: RecipeCard, constraints: ConstraintStack) -> dict[str, float]:
     components = {
         f"taste.{dim}": 10.0 * constraints.soft.taste.get(dim, 0.0) * _taste_signal(card, dim)
         for dim in TASTE_EVIDENCE
     }
-    structure = constraints.structure
-    components["meat_veg"] = _ratio_score(
-        structure.meat_veg_ratio.target, card.meat_veg, ("荤", "素")
-    )
-    components["temperature"] = _ratio_score(
-        structure.cold_hot_ratio.target, card.temp, ("冷", "热")
-    )
-    minimum = structure.method_diversity.min_distinct
-    components["method_diversity"] = 2.0 * min(len(set(card.cook_method)), minimum) / minimum
+    components.update(preference_components(card, constraints))
+    components["retrieval"] = card.retrieval_score
     budget = constraints.time_budget
     limit = budget.per_dish_max_minutes or budget.max_minutes
     components["time"] = (

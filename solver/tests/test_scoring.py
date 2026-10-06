@@ -7,26 +7,15 @@ from solver.scoring import score_candidates
 from solver.tests.test_contract import constraint_stack
 
 
-@pytest.mark.parametrize("dimension", ["taste", "meat_veg", "temperature"])
-def test_preference_reversal_changes_top1(dimension):
+def test_taste_preference_reversal_changes_top1():
     cards = [
         RecipeCard(dish_id="a", name="辣荤热菜", raw_label=["香辣"], meat_veg="荤", temp="热"),
         RecipeCard(dish_id="b", name="清淡素凉菜", raw_label=["清淡"], meat_veg="素", temp="冷"),
     ]
     a, b = constraint_stack(), constraint_stack()
-    if dimension == "taste":
-        a.soft.taste = {"spicy": 1}
-        b.soft.taste = {"light": 1}
-    elif dimension == "meat_veg":
-        a.structure.meat_veg_ratio.target = "1:0"
-        b.structure.meat_veg_ratio.target = "0:1"
-        a.structure.cold_hot_ratio.target = b.structure.cold_hot_ratio.target = "1:1"
-    else:
-        a.structure.cold_hot_ratio.target = "0:1"
-        b.structure.cold_hot_ratio.target = "1:0"
-        a.structure.meat_veg_ratio.target = b.structure.meat_veg_ratio.target = "1:1"
+    a.soft.taste = {"spicy": 1}
+    b.soft.taste = {"light": 1}
     first, second = score_candidates(cards, a)[0], score_candidates(cards, b)[0]
-    print(f"{dimension}: {first.recipe.name} -> {second.recipe.name}")
     assert first.recipe.dish_id == "a"
     assert second.recipe.dish_id == "b"
 
@@ -117,15 +106,17 @@ def test_duplicate_best_representative_stable_ties_and_score_evidence():
     assert [c.recipe.dish_id for c in score_candidates(neutral, stack)] == ["0", "1", "2"]
 
 
-def test_method_coverage_caps_at_target_and_empty_pool():
+def test_methods_and_table_ratios_do_not_bias_individual_scores():
     stack = constraint_stack()
     cards = [
         RecipeCard(dish_id="a", name="a", cook_method=["蒸", "蒸"]),
         RecipeCard(dish_id="b", name="b", cook_method=["蒸", "炖", "炒"]),
     ]
     parts = {c.recipe.dish_id: c.component_scores for c in score_candidates(cards, stack)}
-    assert parts["a"]["method_diversity"] == 1
-    assert parts["b"]["method_diversity"] == 2
+    assert parts["a"] == parts["b"]
+    assert "method_diversity" not in parts["a"]
+    assert "meat_veg" not in parts["a"]
+    assert "temperature" not in parts["a"]
     assert score_candidates([], stack) == []
 
 
@@ -134,7 +125,45 @@ def test_malformed_ratio_is_neutral(ratio):
     stack = constraint_stack()
     stack.structure.meat_veg_ratio.target = ratio
     card = RecipeCard(dish_id="a", name="a", meat_veg="荤")
-    assert score_candidates([card], stack)[0].component_scores["meat_veg"] == 0
+    assert score_candidates([card], stack)[0].score == 0
+
+
+@pytest.mark.parametrize(
+    ("preference", "labels", "steps", "component"),
+    [
+        ("meal", ["早餐"], [], "meal_slot"),
+        ("efficacy", ["养胃"], [], "efficacy"),
+        ("texture", [], ["炖至软烂"], "texture"),
+        ("cuisine", ["川菜"], [], "cuisine"),
+    ],
+)
+def test_missing_preferences_now_change_ranking(preference, labels, steps, component):
+    stack = constraint_stack()
+    if preference == "meal":
+        stack.structure.meal_slot = "早餐"
+    elif preference == "efficacy":
+        stack.soft.efficacy = ["暖胃"]
+    elif preference == "texture":
+        stack.soft.texture = ["软烂"]
+    else:
+        stack.soft.cuisine_pref = {"川菜": 1}
+    cards = [
+        RecipeCard(dish_id="a", name="无证据"),
+        RecipeCard(dish_id="b", name="匹配", raw_label=labels, steps=steps),
+    ]
+    scored = score_candidates(cards, stack)
+    assert scored[0].recipe.dish_id == "b"
+    assert scored[0].component_scores[component] > 0
+
+
+def test_retrieval_score_survives_solver_ranking():
+    cards = [
+        RecipeCard(dish_id="a", name="a", retrieval_score=1),
+        RecipeCard(dish_id="b", name="b", retrieval_score=8),
+    ]
+    scored = score_candidates(cards, constraint_stack())
+    assert [item.recipe.dish_id for item in scored] == ["b", "a"]
+    assert scored[0].component_scores["retrieval"] == 8
 
 
 def test_scoring_never_performs_hard_filtering():
