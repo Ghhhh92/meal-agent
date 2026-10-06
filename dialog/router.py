@@ -115,6 +115,23 @@ _REPLACE_THIS_AFTER = re.compile(rf"{_THIS_VERB}(?P<target>(这|那)一?(道|份
 # 必须到句尾：「换一道清淡的」带了条件，归约束追加，和「换个清淡的」一致。
 ANY_ONE = "一道"
 _REPLACE_ANY = re.compile(rf"换(一|个|一个)(道|份|盘|碗)?菜?{_CLAUSE_END}")
+# 「那道菜也不要」：指代后面跟的副词不是菜名的一部分，留着会定位不到。
+_TARGET_TAIL = re.compile(r"(也|还|都|就|又|可|倒是)+$")
+# 「第二道」「第3个菜」：按方案里的顺序指菜。
+_ORDINAL_TARGET = re.compile(r"第(?P<n>[一二两三四五六七八九十\d]+)(道|个|盘|份|碗)(菜)?")
+_ORDINAL_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7}
+_ORDINAL_DIGITS |= {"八": 8, "九": 9, "十": 10}
+
+
+def ordinal(target: str | None) -> int | None:
+    """「第二道」→ 2。不是序数说法返回 None。dialog/patch 据此定位槽位。"""
+    m = _ORDINAL_TARGET.fullmatch((target or "").strip())
+    if m is None:
+        return None
+    n = m.group("n")
+    return int(n) if n.isdigit() else _ORDINAL_DIGITS.get(n)
+
+
 # 不收单独的「别」：「特别」「区别」里也有它。
 _DISH_NEGATIVE = re.compile(r"换|不要|不想吃|不吃|去掉|删|别要|别做|别放|不喜欢|撤")
 
@@ -125,12 +142,15 @@ def _replace_target(text: str, plan_dishes: Sequence[str]) -> str | None:
         for dish in plan_dishes:
             if dish and dish in text:
                 return dish
+        # 「第二道不想吃」：要在「换一个」之前认，否则会被当成随便换一道。
+        if m := _ORDINAL_TARGET.search(text):
+            return m.group()
     m = _REPLACE_BA.search(text)
     if m:
         return m.group(1)
     m = _REPLACE_THIS.search(text)
     if m:
-        return m.group("target") or m.group("target2")
+        return _TARGET_TAIL.sub("", m.group("target") or m.group("target2"))
     m = _REPLACE_THIS_AFTER.search(text)
     if m:
         return m.group("target")

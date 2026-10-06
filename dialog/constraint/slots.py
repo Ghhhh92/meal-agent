@@ -128,17 +128,32 @@ _SOMEONE = re.compile(r"另一?个人|一个人|有人|另一位|一位|其中�
 
 _ALLERGY = re.compile(r"(?P<x>[一-鿿、]{1,12}?)过敏")
 _NOT_ALLERGIC = re.compile(r"不过敏|没有?过敏|不会过敏")
-_SUBJECT = re.compile(rf"^(?:我家|我们?|他们?|她们?|家里人?|{_ROLES})*(?:对|吃)?")
+# 过敏原前面的主语和口头语：「对了我」「还有我老婆对」「哦我对」。没去干净会把整串当成过敏原，
+# 过滤时匹配不上任何菜，等于过敏原丢了。
+_SUBJECT = re.compile(
+    r"^(?:对了|还有|另外|此外|而且|并且|然后|顺便说?一?下?|补充一?下|忘了说|其实|就是|那个"
+    rf"|哦|噢|喔|啊|嗯|呃|哎|诶|我家|我们?|他们?|她们?|家里人?|{_ROLES}|的)*(?:对|吃)?"
+)
 
 
 def _allergy(clause: str, data: Data) -> list[_Hit]:
     if _NOT_ALLERGIC.search(clause):
         return []
     return [
-        _Hit("hard.allergens", item, "rule:过敏抽取", m.span())
+        _Hit("hard.allergens", _known_tail(item, data), "rule:过敏抽取", m.span())
         for m in _ALLERGY.finditer(clause)
         for item in _split_items(_SUBJECT.sub("", m.group("x")))
     ]
+
+
+def _known_tail(item: str, data: Data) -> str:
+    """词典不认识的说法，取词典认识的最长后缀（「刚想起来对虾」→「对虾」）；都不认识就原样保留。"""
+    if _known_ingredient(item, data):
+        return item
+    for start in range(1, len(item)):
+        if _known_ingredient(item[start:], data):
+            return item[start:]
+    return item
 
 
 _FORBID = re.compile(
@@ -350,6 +365,24 @@ def _style(clause: str, data: Data) -> list[_Hit]:
 
 _ROLE_PLAN = re.compile(rf"(?P<a>{_NUM})(个|道)?菜(?P<b>{_NUM})(个|道)?汤")
 _DISH_COUNT = re.compile(rf"(?P<n>{_NUM})(个|道)菜")
+# 「再加一道菜」「加个汤」「少一个菜」说的是增减，不是总数：按总数理解会把 3 道菜砍成 1 道。
+# 值是 (角色, 增减数)，角色为 None 表示没说类别；合并时按当前方案的菜数换算。
+_KINDS = r"(?P<kind>菜|汤|羹|凉菜|冷菜|主食|米饭|甜点|甜品)"
+_ADD_DISH = re.compile(
+    rf"(?:再|多)?(?:加|添|补|再来|多来|再做|多做)(?P<n>{_NUM})?(?:个|道|份|碗|盘)?{_KINDS}"
+)
+_LESS_DISH = re.compile(
+    rf"(?:少|减|减少|去掉|删掉|撤掉|拿掉)(?P<n>{_NUM})(?:个|道|份|碗|盘){_KINDS}"
+)
+KIND_ROLE = {
+    "汤": "汤羹",
+    "羹": "汤羹",
+    "凉菜": "凉菜",
+    "冷菜": "凉菜",
+    "主食": "主食",
+    "米饭": "主食",
+}
+KIND_ROLE |= {"甜点": "甜点", "甜品": "甜点"}
 _MEAT_VEG = re.compile(rf"(?P<meat>{_NUM})荤(?P<veg>{_NUM})素(?:(?P<soup>{_NUM})汤)?")
 
 
@@ -374,6 +407,12 @@ def _dishes(clause: str, data: Data) -> list[_Hit]:
         # 「四菜一汤」：角色名沿用契约 §3.5 的「热菜 / 汤羹」。
         plan = (("热菜", a), ("汤羹", b))
         return [_Hit("structure.role_plan", plan, "rule:菜数抽取", m.span())]
+    for pattern, sign in ((_ADD_DISH, 1), (_LESS_DISH, -1)):
+        if m := pattern.search(clause):
+            n = _to_int(m.group("n")) if m.group("n") else 1
+            if n:
+                role = KIND_ROLE.get(m.group("kind"))
+                return [_Hit("structure.dish_delta", (role, sign * n), "rule:菜数增减", m.span())]
     if (m := _DISH_COUNT.search(clause)) and (n := _to_int(m.group("n"))):
         return [_Hit("structure.dish_count", n, "rule:菜数抽取", m.span())]
     return []
@@ -421,6 +460,8 @@ _INVENTORY = re.compile(
     r"(就剩|只剩|还剩|剩下|只有|家里有|冰箱里有)(?P<items>[^，。]+?)(了|这些|而已|$)"
 )
 _STRICT = re.compile(r"只能用|只用这些|别的没有")
+# 「就剩」「只有」本身就是说别的没有了；「还剩」「家里有」不排除别的食材。
+_ONLY = ("就剩", "只剩", "只有")
 
 
 def _shared(clause: str, data: Data) -> list[_Hit]:
@@ -437,7 +478,9 @@ def _inventory(clause: str, data: Data) -> list[_Hit]:
     if (m := _INVENTORY.search(clause)) and (items := _split_items(m.group("items"))):
         names = tuple(data.ingredient_alias.get(x, x) for x in items)
         hits.append(_Hit("inventory.available", names, "rule:食材抽取", m.span()))
-    if m := _STRICT.search(clause):
+        if m.group(1) in _ONLY:
+            hits.append(_Hit("inventory.strict", True, "rule:食材抽取", m.span()))
+    if (m := _STRICT.search(clause)) and not any(h.path == "inventory.strict" for h in hits):
         hits.append(_Hit("inventory.strict", True, "rule:食材抽取", m.span()))
     return hits
 
@@ -516,6 +559,8 @@ _FILLER = re.compile(
     r"|今天|今晚|明天|最近|周末|中午|晚上|早上|上午|下午|现在|口味"
     r"|吃啥|吃什么|吃饭|吃|饭|啥|什么|好|合适|有没有|那种|这种|还能|怎么|如何"
     r"|左右|以内|之内|内|别|不要|不|超过|总共|一共|搞定"
+    # 「改成四个人」：人数抽到了，「改成」不该让整句进未解析。「要能当正餐」就是默认的整顿饭。
+    r"|改成|改为|变成|能当正餐|当正餐|正餐"
     r"|[，,。.！!？?、~～\s\d]"
 )
 

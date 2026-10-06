@@ -41,6 +41,12 @@ class Data:
     clinical_map: Mapping[str, GroupRule]
     # 功效说法 → 标准名
     efficacy: Mapping[str, str]
+    # 功效标准名 → 菜谱标签里的对应说法（暖胃 → 养胃 / 健胃消食）
+    efficacy_labels: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # 说整桌搭配的功效（均衡营养），单道菜满足不了，不按单菜检查
+    table_efficacy: frozenset[str] = frozenset()
+    # 配料名、菜名里不代表主料的词（蒸鱼豉油、鱼香），判断「有没有鱼」时先去掉
+    seasonings: tuple[str, ...] = ()
 
 
 # 档案字段别名：题目文档和实际 JSON 的字段名不一致，评测集可能还有别的叫法（契约 §3.2）。
@@ -71,6 +77,7 @@ def load_data(root: Path = DATA_ROOT) -> Data:
         if not group.startswith("_")
     }
     efficacy = {term: term for p in profiles.values() for term in profile_values(p, "efficacy")[1]}
+    efficacy_lexicon = _read_json(lexicons / "efficacy_labels.json", default={})
     return Data(
         profiles=profiles,
         allergen_alias=_read_json(lexicons / "allergen_alias.json"),
@@ -80,6 +87,11 @@ def load_data(root: Path = DATA_ROOT) -> Data:
         ingredient_alias=_read_json(lexicons / "ingredient_dict.json"),
         clinical_map=clinical,
         efficacy={**efficacy, **_EXTRA_EFFICACY},
+        efficacy_labels={k: tuple(v) for k, v in efficacy_lexicon.get("labels", {}).items()},
+        table_efficacy=frozenset(efficacy_lexicon.get("table_level", ())),
+        seasonings=tuple(
+            _read_json(lexicons / "seasoning_terms.json", default={}).get("terms", ())
+        ),
     )
 
 

@@ -23,6 +23,7 @@
               临床条件同一维度只接受同方向加强，放宽或反向时保留原值并记冲突（§6.1）。
     软偏好    同一维度以最新一轮为准（R3）。功效、口感是一条条的诉求，只累加不覆盖。
     其余      人数、餐次、正式度、时长、共用、主菜蛋白等以最新一轮为准。
+              「再加一道菜」「加个汤」这类增减在当前菜数上换算，不当成总菜数。
     来源      每个非默认字段都在 provenance 里记来源（R5）。字典字段按键记（soft.taste.spicy），
               列表字段按元素记（hard.forbidden_tags.spicy、hard.allergens.海鲜），标量按字段记。
               硬约束保留最早的来源，其余字段记最新一次。
@@ -39,6 +40,7 @@ resource 要看候选菜谱才知道，归 solver/compose，本包不判。
        健康需求，外加对话用例里的两种说法。数据由 load_data() 读一次后缓存，测试可传入自己的 Data。
 """
 
+from collections import Counter
 from typing import Any
 
 from dialog.constraint.conflicts import drop_unsafe_items, merge_taste, resolve_opposed_tastes
@@ -61,6 +63,7 @@ from dialog.constraint.lexicon import (
     profile_values,
 )
 from dialog.constraint.slots import ConstraintPatch, Found, extract, taste_hits
+from dialog.dishes import target_count
 from solver.schema import ConstraintStack, ProfileRef, RatioTarget, SessionMeta, SourceMode
 
 __all__ = [
@@ -144,10 +147,12 @@ def merge(
     turn: int,
     now: str,
     data: Data | None = None,
+    routed: bool = False,
 ) -> ConstraintStack:
     """把本轮抽到的条件合并进栈。返回新栈，不改传入的栈。
 
     turn 是本轮轮次。第 1 轮的话和档案一起算第 1 轮（契约 §7.1），所以允许等于 stack.meta.turn。
+    routed 为真表示这句话已由 router 认成换菜、否定或回溯，抽不到条件是正常的，不记未解析。
     """
     if turn < stack.meta.turn:
         raise ValueError(f"轮次不能倒退：栈在第 {stack.meta.turn} 轮，传入第 {turn} 轮")
@@ -168,7 +173,7 @@ def merge(
     estimate_people(ctx, patch)
     drop_unsafe_items(ctx)
     resolve_opposed_tastes(ctx)
-    if patch.unresolved:
+    if patch.unresolved and not routed:
         ctx.note(f"unresolved.{turn}", "；".join(patch.unresolved), "unresolved")
     new.conflicts = [*new.conflicts, *ctx.conflicts]
     return new
@@ -181,10 +186,11 @@ def update(
     turn: int,
     now: str,
     data: Data | None = None,
+    routed: bool = False,
 ) -> ConstraintStack:
     """会话层每轮调用：抽取本句条件并合并，得到交给 dialog/patch 的 after。"""
     data = data or load_data()
-    return merge(stack, extract(utterance, data), turn=turn, now=now, data=data)
+    return merge(stack, extract(utterance, data), turn=turn, now=now, data=data, routed=routed)
 
 
 # ── 硬约束 ──
@@ -211,6 +217,9 @@ def _merge_other(ctx: Merge, f: Found) -> None:
     if f.path in ("soft.efficacy", "soft.texture"):
         append_soft(ctx, f.path.removeprefix("soft."), f.value, f.clause, f.via)
         return
+    if f.path == "structure.dish_delta":
+        _resize(ctx, f)
+        return
     section_name, attr = f.path.split(".", 1)
     section = getattr(ctx.stack, section_name)
     value = f.value
@@ -230,3 +239,31 @@ def _merge_other(ctx: Merge, f: Found) -> None:
         value = list(value)
     setattr(section, attr, value)
     ctx.note(f.path, f.clause, f.via)
+
+
+def _resize(ctx: Merge, f: Found) -> None:
+    """「再加一道菜」「加个汤」「少一个菜」：在当前菜数上增减，换算成 dish_count / role_plan。
+
+    当前菜数取桌上实际的菜（可能因候选不足比目标少），还没出方案时取目标菜数。
+    点了类别（汤、主食……）就要落到 role_plan 上，patch 才知道新槽位要什么角色：
+    没有 role_plan 时按桌上现有菜的角色补一份。没点类别时只改总数；已有 role_plan 则加减在热菜上。
+    """
+    role, delta = f.value
+    structure = ctx.stack.structure
+    slots = ctx.stack.plan_versions[-1].slots if ctx.stack.plan_versions else []
+    plan = dict(structure.role_plan)
+    if not plan and role is not None and slots:
+        plan = dict(Counter(s.role for s in slots))
+    if plan:
+        key = role or "热菜"
+        plan[key] = max(0, plan.get(key, 0) + delta)
+        plan = {k: v for k, v in plan.items() if v > 0}
+        if plan:
+            structure.role_plan = plan
+            structure.dish_count = sum(plan.values())
+            ctx.note("structure.role_plan", f.clause, f.via)
+            ctx.note("structure.dish_count", f.clause, f.via)
+            return
+    current = len(slots) if slots else target_count(structure)
+    structure.dish_count = max(1, current + delta)
+    ctx.note("structure.dish_count", f.clause, f.via)

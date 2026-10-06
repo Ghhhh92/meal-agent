@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dialog.router import Intent, route
+from dialog.router import Intent, ordinal, route
 
 A = Intent.CONSTRAINT_APPEND
 R = Intent.PARTIAL_REPLACE
@@ -111,12 +111,26 @@ def test_with_plan(message, expected):
         # 只要求换、没说哪道，由 dialog/patch 决定换哪道。
         ("换一道", "一道"),
         ("再换一个吧", "一道"),
+        # 序数要先于「换一个」认出来，否则会被当成随便换一道。
+        ("第二道不想吃，换一个", "第二道"),
+        ("第3个菜换掉", "第3个菜"),
+        ("把第一道换掉", "第一道"),
+        # 指代后面的副词不算进目标。
+        ("那道菜也不要", "那道菜"),
     ],
 )
 def test_partial_replace_target(message, target):
     result = route(message, PLAN)
     assert result.intent == R
     assert result.target == target
+
+
+@pytest.mark.parametrize(
+    ("target", "n"),
+    [("第二道", 2), ("第3个菜", 3), ("第十道", 10), ("一道", None), ("那道菜", None), (None, None)],
+)
+def test_ordinal(target, n):
+    assert ordinal(target) == n
 
 
 @pytest.mark.parametrize(
