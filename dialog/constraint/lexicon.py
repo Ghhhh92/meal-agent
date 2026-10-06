@@ -13,10 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from solver.schema import ClinicalLevel
+from verify import allergen_match
+from verify.allergen_match import AllergenTables
 
 DATA_ROOT = Path(__file__).resolve().parent.parent.parent / "data"
-# 上位展开最多几层，防词典里成环（契约 §4.2 第 3 步）。
-MAX_EXPANSION_DEPTH = 3
 
 
 @dataclass(frozen=True)
@@ -119,29 +119,12 @@ def profile_values(profile: Mapping[str, Any], kind: str) -> tuple[str, list[str
 def expand_allergens(raw: Iterable[str], data: Data | None = None) -> list[str]:
     """过敏原归一 → 上位展开 → 去重排序（契约 §4.2）。词典里没有的原样保留，不丢。
 
-    TODO(D)：这是过敏原归一的临时第二份实现。verify/allergen_match.py 交付后，
-    改为调用那边的归一函数并删掉这份。过敏原的归一和匹配只能有一份实现，
-    两份迟早分叉（D1 任务卡 E1）。
+    算法只有 verify/allergen_match 一份（D1 任务卡 E1），这里只把 Data 里的词表交过去，
+    测试换掉的词表也照样生效。
     """
     data = data or load_data()
-    atoms: set[str] = set()
-    for item in raw:
-        if item.strip():
-            atoms |= _expand(item.strip(), data, MAX_EXPANSION_DEPTH)
-    return sorted(atoms)
-
-
-def _expand(item: str, data: Data, depth: int) -> set[str]:
-    name = data.allergen_alias.get(item, item)
-    children = data.allergen_expansion.get(name)
-    if not children or depth == 0:
-        return {name}
-    atoms: set[str] = set()
-    for child in children:
-        child = data.allergen_alias.get(child, child)
-        # 「豆制品」展开后还含「豆制品」本身：自己就是原子名，不再往下展开。
-        atoms |= {child} if child == name else _expand(child, data, depth - 1)
-    return atoms
+    tables = AllergenTables(alias=data.allergen_alias, expansion=data.allergen_expansion)
+    return allergen_match.expand_allergens(raw, tables)
 
 
 def ingredient_names(raw: str, data: Data) -> list[str]:
