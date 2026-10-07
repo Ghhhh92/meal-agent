@@ -34,6 +34,11 @@ runs/
 sessions.db
 sessions/
 
+# ── 评测跑批产物：可由 `python -m eval.runner` 复现，不进 Git ───────────
+# 目录本身要靠 eval/reports/.gitkeep 留在版本控制里
+eval/reports/*.md
+eval/reports/*.json
+
 # ── 编辑器 / 系统 ───────────────────────────────────────────────────────
 .vscode/settings.json
 .idea/

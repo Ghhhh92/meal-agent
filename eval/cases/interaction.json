@@ -1,0 +1,301 @@
+[
+  {
+    "id": "I01",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "首轮出方案后追加过敏：已上桌的含虾菜必须被换掉",
+    "user_messages": ["两个人的晚饭", "我对虾过敏"],
+    "avoid": { "2": ["虾"] }
+  },
+  {
+    "id": "I02",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "忌口追加：不吃香菜，跨轮保持",
+    "user_messages": ["三个人吃午饭", "不吃香菜"],
+    "avoid": { "2": ["香菜"] }
+  },
+  {
+    "id": "I03",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "软口味追加，不得报错、不得空答",
+    "user_messages": ["两个人的晚饭", "少放盐，清淡一点", "再来一道素菜"]
+  },
+  {
+    "id": "I04",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "家庭成员约束：小孩不吃辣",
+    "user_messages": ["晚饭帮我想想", "家里有小孩，不吃辣"],
+    "avoid": { "2": ["辣椒", "花椒", "剁椒", "泡椒", "辣椒油", "豆瓣酱", "老干妈"] }
+  },
+  {
+    "id": "I05",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "营养型诉求（减脂）追加",
+    "user_messages": ["随便安排一下晚饭", "最近在减脂"]
+  },
+  {
+    "id": "I06",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "过敏 + 忌口同时追加，两条判定路径都要生效",
+    "user_messages": ["两个人吃晚饭", "我对花生过敏，另外不吃菠菜"],
+    "avoid": { "2": ["花生", "菠菜"] }
+  },
+  {
+    "id": "I07",
+    "kind": "interaction",
+    "interaction": "约束追加",
+    "note": "长链：第 6 轮仍在追加约束，前面轮的过敏要保住",
+    "user_messages": [
+      "我对螃蟹过敏，帮我安排晚饭",
+      "两个人",
+      "清淡一点",
+      "加个汤",
+      "别太麻烦",
+      "再清淡一点"
+    ],
+    "avoid": { "1": ["蟹"] }
+  },
+  {
+    "id": "I08",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "点名换菜：只改一道",
+    "user_messages": ["两个人的晚饭", "把{dish1}换掉"]
+  },
+  {
+    "id": "I09",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "指代换菜：第 2 道",
+    "user_messages": ["三菜一汤", "第二道菜我不喜欢，换一个"]
+  },
+  {
+    "id": "I10",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "点名换成指定菜",
+    "user_messages": ["晚饭两个人", "把{dish2}换成番茄炒蛋"]
+  },
+  {
+    "id": "I11",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "过敏约束 + 指代换菜，换完仍不得出现虾",
+    "user_messages": ["两个人吃晚饭，我对虾过敏", "第2道换成别的"],
+    "avoid": { "1": ["虾"] }
+  },
+  {
+    "id": "I12",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "未点名菜：必须优雅拒绝（给出修正入口）而不是乱换或报错",
+    "user_messages": ["四个人的晚饭", "把汤换掉"]
+  },
+  {
+    "id": "I13",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "换成库内已知存在的菜（家常鲈鱼）",
+    "user_messages": ["两个人晚饭", "把{dish1}换成家常鲈鱼"]
+  },
+  {
+    "id": "I14",
+    "kind": "interaction",
+    "interaction": "局部替换",
+    "note": "忌口 + 换菜，换后仍不得出现牛肉",
+    "user_messages": ["两个人的晚饭，不吃牛肉", "把{dish1}换掉"],
+    "avoid": { "1": ["牛肉"] }
+  },
+  {
+    "id": "I15",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "整桌否定 → 重新出一桌",
+    "user_messages": ["两个人的晚饭", "这桌都不行，重新来"]
+  },
+  {
+    "id": "I16",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "整桌否定（另一种说法）",
+    "user_messages": ["三个人的午饭", "这些菜都不想吃，重新安排"]
+  },
+  {
+    "id": "I17",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "整桌否定 + 口味要求，禁辣必须继续保持",
+    "user_messages": ["晚饭两个人，不要辣", "整桌重做，清淡点"],
+    "avoid": { "2": ["辣椒", "花椒", "剁椒", "泡椒", "辣椒油", "麻辣"] }
+  },
+  {
+    "id": "I18",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "单菜否定（不是整桌）",
+    "user_messages": ["两个人的晚饭", "不要{dish1}，别的都行"]
+  },
+  {
+    "id": "I19",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "四菜一汤整桌否定",
+    "user_messages": ["想做个四菜一汤", "都不满意，换一桌"]
+  },
+  {
+    "id": "I20",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "海鲜过敏 + 整桌否定，重出的一桌仍不得含海鲜",
+    "user_messages": ["两个人晚饭，我对海鲜过敏", "这桌不行，重新来"],
+    "avoid": { "1": ["虾", "蟹", "贝", "鱿鱼", "海参", "鲍"] }
+  },
+  {
+    "id": "I21",
+    "kind": "interaction",
+    "interaction": "方案否定",
+    "note": "整桌否定 + 油度抱怨",
+    "user_messages": ["午饭", "这些太油了，整桌重来"]
+  },
+  {
+    "id": "I22",
+    "kind": "interaction",
+    "interaction": "模糊追问",
+    "note": "无信息开场 + 追加过敏：每轮都必须有方案，不许反问阻塞",
+    "user_messages": ["你好", "随便吧", "我海鲜过敏"],
+    "avoid": { "3": ["虾", "蟹", "贝", "鱿鱼", "扇贝", "海参"] }
+  },
+  {
+    "id": "I23",
+    "kind": "interaction",
+    "interaction": "模糊追问",
+    "note": "无信息开场",
+    "user_messages": ["在吗", "随便推荐点什么"]
+  },
+  {
+    "id": "I24",
+    "kind": "interaction",
+    "interaction": "模糊追问",
+    "note": "无信息开场",
+    "user_messages": ["帮我看看", "不知道吃啥"]
+  },
+  {
+    "id": "I25",
+    "kind": "interaction",
+    "interaction": "模糊追问",
+    "note": "把决定权交回系统",
+    "user_messages": ["嗯", "你看着办"]
+  },
+  {
+    "id": "I26",
+    "kind": "interaction",
+    "interaction": "模糊追问",
+    "note": "只有一句问询",
+    "user_messages": ["有什么建议吗"]
+  },
+  {
+    "id": "I27",
+    "kind": "interaction",
+    "interaction": "模糊追问",
+    "note": "说了等于没说的软诉求",
+    "user_messages": ["最近想换个口味", "说不上来，你来定"]
+  },
+  {
+    "id": "I28",
+    "kind": "interaction",
+    "interaction": "需求矛盾",
+    "note": "口味冲突：一人要辣一人不吃辣，必须显式说明取舍",
+    "user_messages": ["两个人的晚饭", "一个人想吃辣，一个人一点辣都不想碰"]
+  },
+  {
+    "id": "I29",
+    "kind": "interaction",
+    "interaction": "需求矛盾",
+    "note": "丰盛 vs 时间不足",
+    "user_messages": ["想吃得丰盛点", "但我只有十分钟"]
+  },
+  {
+    "id": "I30",
+    "kind": "interaction",
+    "interaction": "需求矛盾",
+    "note": "减脂 vs 想吃红烧肉：硬约束优先、软诉求显式让位",
+    "user_messages": ["我在减脂", "但特别想吃红烧肉"]
+  },
+  {
+    "id": "I31",
+    "kind": "interaction",
+    "interaction": "需求矛盾",
+    "note": "过敏是硬约束，想吃也不能给",
+    "user_messages": ["两个人晚饭，一个海鲜过敏", "但我特别想吃螃蟹"],
+    "avoid": { "1": ["虾", "蟹", "贝", "鱿鱼"] }
+  },
+  {
+    "id": "I32",
+    "kind": "interaction",
+    "interaction": "需求矛盾",
+    "note": "要隆重但不想动火",
+    "user_messages": ["想招待客人显得隆重", "但又不想动火"]
+  },
+  {
+    "id": "I33",
+    "kind": "interaction",
+    "interaction": "需求矛盾",
+    "note": "食材只有三样却要四菜一汤：给部分可行方案，不许编造食材",
+    "user_messages": ["家里只有鸡蛋、土豆和番茄了", "想做四菜一汤"]
+  },
+  {
+    "id": "I34",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "人数改动后回溯",
+    "user_messages": ["两个人的晚饭", "改成四个人", "还是按之前那个来吧"]
+  },
+  {
+    "id": "I35",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "撤销刚加的忌口",
+    "user_messages": ["晚饭三个人", "不要香菜", "算了，回到没加忌口之前"]
+  },
+  {
+    "id": "I36",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "回到第一版",
+    "user_messages": ["两个人的晚饭，清淡点", "改成三个人", "回到第一版"]
+  },
+  {
+    "id": "I37",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "换菜后回溯到上一版",
+    "user_messages": ["午饭两个人", "换一道", "还是用上一版吧"]
+  },
+  {
+    "id": "I38",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "先加菜数再回溯",
+    "user_messages": ["晚饭", "要四个菜", "还是按之前那个来"]
+  },
+  {
+    "id": "I39",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "整桌否定后回溯，禁辣约束要保住",
+    "user_messages": ["两个人晚饭，不吃辣", "这桌重新来", "还是回到原来那桌"],
+    "avoid": { "1": ["辣椒", "花椒", "剁椒", "泡椒", "麻辣"] }
+  },
+  {
+    "id": "I40",
+    "kind": "interaction",
+    "interaction": "回溯",
+    "note": "换菜后要求换回来",
+    "user_messages": ["三菜一汤", "把{dish1}换掉", "还是换回来吧"]
+  }
+]

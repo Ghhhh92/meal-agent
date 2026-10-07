@@ -19,6 +19,11 @@ Makefile      text eol=lf
 .gitignore    text eol=lf
 .gitattributes text eol=lf
 
+# systemd 单元与 drop-in：必须是 LF。CRLF 会让 systemd 解析告警，
+# 而这类文件通常是从 Windows 检出后 scp 到服务器的，最容易中招
+*.service  text eol=lf
+*.conf     text eol=lf
+
 # Git 钩子（无扩展名，靠 core.hooksPath 生效；结尾不能有 CR）
 # 若被检出成 CRLF，sh 会报 "bad interpreter: No such file or directory" 而静默失效
 scripts/git-hooks/*   text eol=lf
