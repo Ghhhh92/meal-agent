@@ -1,0 +1,59 @@
+# ============================================================================
+# meal-agent 服务单元（参考件）
+#
+# ⚠️ 这份文件是**按线上运行配置复刻的参考件**，不是"权威来源"。
+#    线上那份可能带有本仓库未记录的调整（比如日志路径、限流、内存上限）。
+#    覆盖之前请先看线上到底是什么：
+#
+#        systemctl cat meal-agent-mock
+#
+#    install.sh 默认**不会**安装/覆盖这个文件；要用得显式加 --install-unit。
+#
+# 安装到：/etc/systemd/system/meal-agent-mock.service
+#   sudo install -m 644 deploy/meal-agent.service /etc/systemd/system/meal-agent-mock.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now meal-agent-mock
+# ============================================================================
+
+[Unit]
+Description=meal-agent (OpenAI-compatible recipe recommendation API)
+Documentation=https://github.com/Ghhhh92/meal-agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/meal-agent
+
+Environment=PORT=8000
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# 会话落盘点。
+# 千万不要用默认值（会落在 <仓库根>/sessions.db）：/opt/meal-agent 如果是 sudo 解压出来的，
+# 属主是 root，而服务以 ubuntu 运行 → sqlite 打不开 → 只记一条 WARNING 并**降级为纯内存**。
+# 降级不崩（守住了红线③），但重启丢会话、日志也不干净。
+# 目录不存在时同样降级为纯内存，不会导致进程起不来。
+# 变量名定义见 dialog/session.py 的 MEAL_AGENT_SESSION_DB。
+Environment=MEAL_AGENT_SESSION_DB=/var/lib/meal-agent/sessions.db
+
+ExecStart=/usr/bin/python3 /opt/meal-agent/api/mock_server.py
+
+# 崩了自动拉起。注意副作用：服务真出问题时状态是 `activating (auto-restart)`，
+# 不是 `failed`，所以 `systemctl is-active` 可能仍返回 active。
+Restart=always
+RestartSec=3
+
+# 日志走文件而不是 journalctl（线上就是这样，排查时记得 grep 要加 -a：
+# 日志里可能混进扫描器发来的 TLS 原始字节，grep 会当二进制文件处理）。
+StandardOutput=append:/var/log/meal-agent/mock.log
+StandardError=append:/var/log/meal-agent/mock.log
+
+# 需要状态目录与日志目录存在且可写：
+#   sudo mkdir -p /var/lib/meal-agent /var/log/meal-agent
+#   sudo chown -R ubuntu:ubuntu /var/lib/meal-agent /var/log/meal-agent
+
+[Install]
+WantedBy=multi-user.target
