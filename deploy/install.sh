@@ -113,7 +113,11 @@ fi
 log "  包大小：$(stat -c '%s bytes' "$PACKAGE")"
 
 log "  包内顶层内容："
-tar -tzf "$PACKAGE" | head -n 8 | sed 's/^/    /'
+# ⚠️ 这里不能用 `| head -n 8`：本脚本开了 `set -o pipefail`，head 读够 8 行就关闭管道，
+#    tar 随后写 stdout 会收到 SIGPIPE（退出码 141），pipefail 判定整条管道失败，
+#    再叠加 set -e → **脚本在第 ① 步就静默退出**（实测：只打印 8 行就回到提示符，
+#    服务完全没动，看起来像"跑完了"）。改用 sed 读完全部输入，不会触发 SIGPIPE。
+tar -tzf "$PACKAGE" | sed -n '1,8p' | sed 's/^/    /'
 
 # ── 2. 记录现场（升级前先知道现在是什么版本）─────────────────────────────
 log "② 升级前版本标记（以后对不上就是没升级成功）"
