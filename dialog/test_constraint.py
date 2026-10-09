@@ -23,7 +23,13 @@ CASES = {
         (constraint.DATA_ROOT / "raw" / "dialogue_cases_20.json").read_text(encoding="utf-8")
     )
 }
-SEAFOOD = sorted(["虾", "蟹", "蛤蜊", "牡蛎", "扇贝", "鲍鱼", "鱿鱼", "章鱼", "墨鱼", "鱼"])
+# 2026-10-09：红线②词表补全，「海鲜」展开原子由 10 个增至 13 个
+# （新增「海参」「螺」，以及「咸鱼」—— 后者独立成原子而非并入「鱼」，
+#  否则 allergen_alias 的「咸鱼→鱼」会连带把 clinical_map「高血压」的忌口词
+#  「咸鱼」泛化成「鱼」，令高血压用户被禁掉所有鱼类菜品）。
+SEAFOOD = sorted(
+    ["虾", "蟹", "蛤蜊", "牡蛎", "扇贝", "鲍鱼", "鱿鱼", "章鱼", "墨鱼", "鱼", "海参", "螺", "咸鱼"]
+)
 
 
 def _start(profile_id=None, data=None):
