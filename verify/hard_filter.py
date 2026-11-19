@@ -21,6 +21,7 @@ from verify.allergen_match import (
     expand_allergens,
     load_tables,
 )
+from verify.diet import diet_violation, load_diet_classes
 
 ViolationKind = Literal["allergen", "forbidden_ingredient", "forbidden_tag", "clinical"]
 
@@ -169,6 +170,11 @@ def _tag_violations(
     violations: list[Violation] = []
     ingredient_names = {i.normalized or i.name for i in card.ingredients}
     for tag in forbidden_tags:
+        if diet := load_diet_classes().get(tag):
+            hit = diet_violation(card, diet)
+            if hit is not None:
+                violations.append(Violation("forbidden_tag", tag, hit))
+            continue
         evidence = tag_evidence.get(tag)
         if evidence is None:
             continue  # 未定义证据词表的标签不过滤，不猜

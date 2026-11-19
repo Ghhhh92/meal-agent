@@ -11,25 +11,30 @@ answer() 的签名和 Reply 的结构不变，后端怎么换，api/app.py 都�
 候选菜来自 B 的检索和 E 的硬约束过滤，由 api/backend.install() 在服务启动时装进 BACKEND。
 没装（BACKEND 为 None）时 answer() 返回骨架响应，只用来验证接口形状。
 
-answer() 返回的 pieces 是「一段一段的文字」，将来对接大模型流式输出，
-API 层负责把它们攒成句子再发出去。
+answer() 先返回规则回复的片段。启用模型时，再请求搭配说明。
+API 层负责把片段攒成句子再发出去。
 """
 
 import hashlib
 import json
 import logging
+import os
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from api.session import message_text
 from dialog import turn
 from dialog.session import SessionStore
-from solver.schema import ConstraintStack
+from gen import explanation, preference, supplement
+from gen.adapters.chat_completions import ChatCompletions
+from solver.schema import ConstraintStack, NutritionMember, PlanVersion
+from verify.intake import intake_notes
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +51,48 @@ BACKEND: turn.Backend | None = None
 CORRECTION_HINT = "想调整口味、人数、忌口，或者换掉哪道菜，直接告诉我。"
 
 _store: SessionStore | None = None
+_model: ChatCompletions | None = None
+_member_adapter = TypeAdapter(list[NutritionMember])
+
+
+def nutrition_options(body: dict) -> dict:
+    if "nutrition_members" not in body:
+        return {}
+    value = body["nutrition_members"]
+    if not isinstance(value, list) or len(value) > 20:
+        raise ValueError("nutrition_members 需要为至多 20 项的数组")
+    try:
+        members = _member_adapter.validate_python(value)
+    except ValidationError:
+        raise ValueError("nutrition_members 的名称、档案、份量或目标无效") from None
+    if len({member.name.strip() for member in members}) != len(members) or any(not m.name.strip() for m in members):
+        raise ValueError("成员名称不得为空或重复")
+    return {"nutrition_members": members}
+
+
+def recipe_mode() -> str:
+    return "catalog-only" if os.environ.get("MEAL_AGENT_RECIPE_MODE") == "catalog-only" else "local"
+
+
+def configure_model() -> bool:
+    """Load the optional upstream model once at service startup."""
+    global _model
+    try:
+        _model = ChatCompletions.from_env()
+    except ValueError as exc:
+        _model = None
+        log.warning("模型配置无效，继续使用规则回复（%s）", exc)
+    return _model is not None
+
+
+def runtime_status() -> dict[str, Any]:
+    ready = BACKEND is not None
+    return {
+        "ready": ready,
+        "source": ("rule+llm" if _model is not None else "rule") if ready else "skeleton",
+        "llm_configured": _model is not None,
+        "recipe_mode": recipe_mode(),
+    }
 
 
 @dataclass
@@ -55,7 +102,8 @@ class Reply:
     degraded: bool = False
 
 
-def answer(messages: list[Any], session_id: str, profile_id: Any = None) -> Reply:
+def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
+           nutrition_members: list[NutritionMember] | None = None) -> Reply:
     """给定对话记录和会话 ID，返回回答。
 
     profile_id 是请求里的健康档案编号（1–50，可选）。它只在**新建约束栈**时生效
@@ -65,12 +113,18 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None) -> Repl
     backend = BACKEND
     if backend is None:
         return _skeleton(messages)
+    catalog_only = recipe_mode() == "catalog-only"
+    if catalog_only:
+        base_backend = backend
+        backend = replace(backend, slot_check=lambda slot, stack:
+                          slot.source == "library" and base_backend.slot_check(slot, stack))
 
     users = _user_texts(messages)
     utterance = users[-1] if users else ""
     trace_id = uuid.uuid4().hex[:12]
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     store = _get_store()
+    model = _model
 
     stack = _load(store, session_id, history=users[:-1])
     if stack is None:
@@ -90,7 +144,21 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None) -> Repl
         trace_id=trace_id,
         now=now,
         profile_id=profile_id,
+        infer_preference=partial(preference.infer_preference, model) if model else None,
+        nutrition_members=nutrition_members,
     )
+    if model is not None and not catalog_only:
+        result = turn.fill_library_gap(result, backend, partial(supplement.supplement, model))
+    people = result.stack.structure.people
+    members = result.stack.nutrition_members
+    if members or "营养" in utterance:
+        if members and len(members) != people:
+            note = f"成员清单有{len(members)}人，当前菜单按{people}人。请确认实际用餐人数，再按人估算营养。"
+            result = replace(result, notes=(*result.notes, note))
+        elif result.plan and result.plan.slots:
+            members = members or [NutritionMember(name=f"成员 {n}") for n in range(1, people + 1)]
+            cards = [backend.recipes(slot.recipe_id) for slot in result.plan.slots]
+            result = replace(result, notes=(*result.notes, *intake_notes(cards, members)))
     store.save(
         session_id,
         {
@@ -100,18 +168,32 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None) -> Repl
         },
     )
     text = render(result)
-    return Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
+    reply = Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
+    if model is not None and result.plan is not None and result.plan.slots:
+        reply.pieces = _with_explanation(reply, reply.pieces, model, result.plan)
+    return reply
+
+
+def _with_explanation(
+    reply: Reply, base: Iterator[str], model: ChatCompletions, plan: PlanVersion
+) -> Iterator[str]:
+    yield from base
+    note = explanation.explain(model, plan)
+    if note is None:
+        reply.degraded = True
+        return
+    yield f"\n搭配说明：{note}"
 
 
 def answer_text(
-    messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None
+    messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None, **options
 ) -> tuple[str, bool]:
     """一次拿到整段回答，返回 (文本, 是否降级)。出任何错、或回答为空，都换成兜底回答。
 
     api/app.py 和 api/mock_server.py 的非流式分支都走这里，降级规则只有这一份。
     """
     try:
-        reply = answer(messages, session_id, profile_id)
+        reply = answer(messages, session_id, profile_id, **options)
         text = "".join(str(p) for p in reply.pieces)
     except Exception:
         log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
@@ -123,9 +205,12 @@ def answer_text(
 
 
 def render(result: turn.TurnResult) -> str:
-    """把方案拼成给用户看的话。TODO(D)：W2 交给 gen/ 用大模型润色，菜名和说明必须原样保留。"""
+    """Render the deterministic menu, conflict notes, and adjustment prompt."""
     stack = result.stack
     lines: list[str] = []
+    notes = list(result.notes)
+    if result.route.intent is turn.Intent.CLARIFY and notes and "暂定" in notes[0]:
+        lines.append(notes.pop(0))
     if result.plan is not None:
         people = stack.structure.people
         slot = stack.structure.meal_slot
@@ -138,13 +223,26 @@ def render(result: turn.TurnResult) -> str:
             lead = "为您安排"
         lines.append(f"{lead}{people}人的{meal}：")
         lines.extend(f"{i}. {s.dish_name}" for i, s in enumerate(result.plan.slots, start=1))
-    lines.extend(result.notes)
+    lines.extend(notes)
     # 契约 §6：必须说给用户听的冲突。只说本轮新发现的，免得每轮重复。
     lines.extend(
         c.resolution_note
         for c in stack.conflicts
         if c.must_surface and c.detected_at_turn == stack.meta.turn
     )
+    labels = preference.mapped_labels(stack)
+    if stack.soft.taste.get("light", 0) > 0 and "清淡" not in labels:
+        labels.append("清淡")
+    if labels:
+        lines.append(f"已识别条件：偏好{'、'.join(labels)}")
+    for status, label in (
+        ("satisfied", "已满足"),
+        ("unsatisfied", "未满足"),
+        ("unknown", "待确认"),
+    ):
+        items = [item.label for item in result.requirements if item.status == status]
+        if items:
+            lines.append(f"{label}：{'；'.join(items)}")
     lines.append(CORRECTION_HINT)
     return "\n".join(lines)
 

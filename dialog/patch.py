@@ -59,6 +59,7 @@ from solver.schema import (
     StructureConstraints,
     TimeBudget,
 )
+from verify.requirements import has_ingredient
 
 MAX_PLAN_VERSIONS = 5
 # 软偏好权重到这个强度才算「明确不要 / 明确要」；「稍微清淡点」这类弱偏好不触发换菜。
@@ -108,7 +109,10 @@ def apply(
     if route.intent in (Intent.CONSTRAINT_APPEND, Intent.CONFLICT_RESOLVE):
         return reflow(before, after, sources)
     if route.intent is Intent.PARTIAL_REPLACE:
-        return replace_slot(after, route.target, utterance, sources.candidates, route.replacement)
+        return replace_slot(
+            after, route.target, utterance, sources.candidates, route.replacement,
+            ingredients=route.ingredients, recipes=sources.recipes,
+        )
     if route.intent is Intent.PLAN_REJECT:
         return reject_plan(after, utterance, sources.candidates)
     if route.intent is Intent.ROLLBACK:
@@ -127,6 +131,7 @@ class _Need:
     must: frozenset[str] = frozenset()
     # 这个槽位要顺带满足的正向诉求，每组满足其中一个词即可。
     want: tuple[tuple[str, ...], ...] = ()
+    ingredients: tuple[str, ...] = ()
     # 用户点名要换成的菜，排在最前。
     prefer: str | None = None
     # 因硬约束被换：没得换就去掉。
@@ -186,7 +191,7 @@ def reflow(before: ConstraintStack, after: ConstraintStack, sources: Sources) ->
             notes.append(f"菜数增加了，但暂时没找到合适的{kind}补上，先按现有菜品安排。")
         else:
             final.append(old)
-            if need.must - {"want", "time"}:
+            if need.must - {"want", "time", "ingredients"}:
                 notes.append(f"暂时没有更合适的菜替换「{old.dish_name}」，先保留原菜。")
             elif "time" in need.must:
                 slow.append(old.dish_name)
@@ -195,7 +200,7 @@ def reflow(before: ConstraintStack, after: ConstraintStack, sources: Sources) ->
     notes += _want_notes(new_wants, final_cards)
     limit = new.time_budget.max_minutes
     total = sum(card.duration_min or 0 for card in final_cards if card is not None)
-    if limit is not None and total > limit:
+    if limit is not None and total > limit and all(card is not None and card.duration_min is not None for card in final_cards):
         # 总时长超了时，逐道说「没得换」是误导：缺的是一组更快的搭配，不是某一道菜的替代。
         notes.append(
             f"按现有菜谱，总时长约 {total} 分钟，可能超过 {limit} 分钟，暂时凑不出更快的搭配。"
@@ -274,9 +279,11 @@ def _over_time(
         for s in slots
         if (card := cards.get(s.slot_id)) is not None and card.duration_min is not None
     }
-    over = []
+    over = [s.slot_id for s in slots if s.slot_id not in minutes] if (
+        budget.max_minutes is not None or budget.per_dish_max_minutes is not None
+    ) else []
     if budget.per_dish_max_minutes is not None:
-        over = [sid for sid, m in minutes.items() if m > budget.per_dish_max_minutes]
+        over.extend(sid for sid, m in minutes.items() if m > budget.per_dish_max_minutes)
     if budget.max_minutes is not None:
         rest = {sid: m for sid, m in minutes.items() if sid not in over}
         for sid in sorted(rest, key=rest.__getitem__, reverse=True):
@@ -440,11 +447,23 @@ def _assign_wants(
     """桌上没有一道菜满足的诉求，挑最不贴合的一道去满足。原地写 needs。"""
     all_wants = _want_groups(None, stack)
     for group in wants:
-        if any(_satisfies(cards.get(s.slot_id), group) for s in slots if s.slot_id not in needs):
+        ingredient = group[0] if len(group) == 1 and group[0] in stack.inventory.must_use else None
+        present = (cards.get(s.slot_id) for s in slots if s.slot_id not in needs)
+        if any(has_ingredient(card, ingredient) if ingredient else _satisfies(card, group) for card in present):
             continue
-        slot_id = _least_fitting(slots, cards, needs, all_wants)
+        choices = slots
+        if ingredient:
+            choices = [slot for slot in slots if slot.slot_id not in needs
+                       or not needs[slot.slot_id].ingredients] or slots
+        slot_id = _least_fitting(choices, cards, needs, all_wants)
         need = needs.setdefault(slot_id, _Need(must=frozenset({"want"})))
-        need.want = (*need.want, group)
+        if ingredient:
+            need.ingredients = (*need.ingredients, ingredient)
+            need.must |= {"ingredients"}
+        else:
+            need.want = (*need.want, group)
+        if stack.time_budget.max_minutes is not None or stack.time_budget.per_dish_max_minutes is not None:
+            need.must |= {"time"}
         need.any_role = need.any_role or not stack.structure.role_plan
 
 
@@ -485,6 +504,9 @@ def replace_slot(
     utterance: str,
     candidates: CandidateSource,
     replacement: str | None = None,
+    *,
+    ingredients: tuple[str, ...] = (),
+    recipes: RecipeLookup | None = None,
 ) -> PatchResult:
     """局部替换。target 是要换掉的对象（菜名或「那个汤」），replacement 是用户点名要换成的菜。"""
     new = stack.model_copy(deep=True)
@@ -504,10 +526,27 @@ def replace_slot(
         *new.exclusions,
         _exclusion(slot.dish_name, "dish", slot.slot_id, utterance, new.meta.turn),
     ]
-    needs = {slot.slot_id: _Need(prefer=replacement)}
-    filled = _refill(new, current.slots, needs, candidates)
+    required = list(ingredients)
+    if recipes is not None:
+        others = [recipes(s.recipe_id) for s in current.slots if s.slot_id != slot.slot_id]
+        required.extend(
+            term for term in new.inventory.must_use
+            if not any(has_ingredient(card, term) for card in others)
+            and has_ingredient(recipes(slot.recipe_id), term)
+        )
+    required_checks = {"ingredients"} if required else set()
+    if new.time_budget.max_minutes is not None or new.time_budget.per_dish_max_minutes is not None:
+        required_checks.add("time")
+    needs = {slot.slot_id: _Need(
+        prefer=replacement,
+        ingredients=tuple(dict.fromkeys(required)),
+        must=frozenset(required_checks),
+    )}
+    filled = _refill(new, current.slots, needs, candidates, recipes)
     slots, notes = _keep_unfilled(current.slots, filled)
     picked = next(s for s in slots if s.slot_id == slot.slot_id)
+    if required and picked is slot:
+        return _unchanged(stack, f"暂时找不到能用上「{'、'.join(dict.fromkeys(required))}」的替换菜，先保留原方案。")
     if replacement and picked is not slot and not _same_dish(replacement, picked.dish_name):
         notes.append(f"菜谱库里没找到「{replacement}」，先换成了「{picked.dish_name}」。")
     if guessed and picked is not slot:
@@ -536,7 +575,7 @@ def reject_plan(
 
 
 # 「第一个」「最开始」回到最早保留的版本；其余说法（之前 / 刚才 / 上一版 / 换回去）回到上一版。
-_TO_FIRST = re.compile(r"第一个|第一版|最开始|一开始|最早")
+_TO_FIRST = re.compile(r"第一个|第一版|最开始|一开始|最早|最初")
 
 
 def rollback(
@@ -707,6 +746,7 @@ def _pick(
             or (card.duration_min is not None and card.duration_min <= min(limits)),
             "avoid": not _clashes(card, avoid),
             "want": all(_satisfies(card, g) for g in need.want),
+            "ingredients": all(has_ingredient(card, term) for term in need.ingredients),
         }
         if not all(checks[k] for k in need.must):
             continue

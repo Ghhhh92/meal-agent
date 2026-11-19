@@ -12,9 +12,12 @@ from functools import cache
 
 from api import pipeline
 from dialog import turn
+from gen.supplement import can_use_supplement, recipe_options
 from retrieval import pool as retrieval
 from solver.schema import ConstraintStack, PlanSlot, RecipeCard
 from verify import filter_candidates, violations_for_card
+from verify.requirements import matches_inventory
+from verify.timing import analyze_steps
 
 log = logging.getLogger(__name__)
 
@@ -43,17 +46,28 @@ def install() -> turn.Backend | None:
 
 def candidates(stack: ConstraintStack) -> Sequence[RecipeCard]:
     """按相关度排好序、且通过全部硬约束的候选菜。"""
-    return filter_candidates(retrieval.candidates(stack), stack)
+    cards = filter_candidates(retrieval.candidates(stack), stack)
+    if not stack.time_budget.prep_ahead_ok:
+        cards = [card for card in cards if not analyze_steps(tuple(card.steps)).prep_ahead_required]
+    return [card for card in cards if matches_inventory(card, stack)]
 
 
 def slot_ok(slot: PlanSlot, stack: ConstraintStack) -> bool:
     """方案里这道菜在当前条件下还能不能留。库里查不到的菜不能留：留着就是幻觉。"""
     card = lookup(slot.recipe_id)
-    return card is not None and not violations_for_card(card, stack.hard)
+    if slot.source == "generated":
+        return card is not None and can_use_supplement(card, stack)
+    return (
+        slot.recipe_id in _cards_by_id()
+        and card is not None
+        and matches_inventory(card, stack)
+        and not violations_for_card(card, stack.hard)
+        and (stack.time_budget.prep_ahead_ok or not analyze_steps(tuple(card.steps)).prep_ahead_required)
+    )
 
 
 def lookup(recipe_id: str) -> RecipeCard | None:
-    return _cards_by_id().get(recipe_id)
+    return _cards_by_id().get(recipe_id) or recipe_options().get(recipe_id)
 
 
 @cache

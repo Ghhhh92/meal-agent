@@ -94,6 +94,8 @@ jobs:
             exit 0
           fi
           python3 -m eval.runner --suite existence --llm mock
+      - name: 用户原话需求验收
+        run: python3 scripts/evaluate_quality.py --browser-cases
 
   # ── 5. 代码规范（有 pyproject.toml 后自动生效）───────────────────────
   # 注意：ruff 只扫「git 跟踪的文件」，不递归扫磁盘。

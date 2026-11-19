@@ -1,0 +1,14 @@
+.git
+.venv
+.env
+.env.*
+.pytest_cache
+.ruff_cache
+__pycache__
+**/__pycache__
+**/*.pyc
+sessions.db
+sessions
+docs
+eval
+web

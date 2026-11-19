@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import re
@@ -13,6 +14,7 @@ from data.build.verify_dataset import (
     normalize_ingredient,
 )
 from solver.schema import Ingredient, RecipeCard
+from verify.timing import analyze_steps, missing_main_steps
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CSV_PATH = PROJECT_ROOT / "data/raw/recipes_sample_2000.csv"
@@ -39,7 +41,6 @@ METHOD_PATTERNS = {
 }
 
 HOT_PATTERN = re.compile(r"蒸|煮|炖|炒|烤|焖|煎|炸|烧|煲|熬|卤|灼")
-PASSIVE_TIME_PATTERN = re.compile(r"冷藏|冷冻|静置|腌制|浸泡|泡发|发酵|醒发")
 AMOUNT_PATTERN = re.compile(
     r"(\d+(?:\.\d+)?)\s*"
     r"(小勺|大勺|汤匙|茶匙|毫升|ml|ML|克|g|G|kg|千克|斤|两|个|只|条|"
@@ -120,20 +121,7 @@ def _parse_ingredients(
 
 
 def _extract_duration_min(steps: str) -> int | None:
-    total = 0
-    found = False
-
-    for match in re.finditer(r"(\d+(?:\.\d+)?)\s*(分钟|小时)", steps or ""):
-        context = (steps or "")[max(0, match.start() - 12) : match.start()]
-        if PASSIVE_TIME_PATTERN.search(context):
-            continue
-
-        value = float(match.group(1))
-        unit = match.group(2)
-        total += round(value * 60) if unit == "小时" else round(value)
-        found = True
-
-    return total if found else None
+    return analyze_steps(tuple(_split_steps(steps))).duration_min
 
 
 def _infer_meat_veg(ingredient_text: str, ingredients: list[Ingredient]) -> str:
@@ -245,7 +233,8 @@ def build_recipe_cards() -> list[RecipeCard]:
                     name=name,
                     ingredients=ingredients,
                     steps=_split_steps(steps_text),
-                    duration_min=_extract_duration_min(steps_text),
+                    duration_min=None if missing_main_steps(tuple(_split_steps(steps_text)), ingredients)
+                    else _extract_duration_min(steps_text),
                     raw_label=labels,
                     meat_veg=_infer_meat_veg(ingredient_text, ingredients),
                     temp=temp,
@@ -260,11 +249,23 @@ def build_recipe_cards() -> list[RecipeCard]:
 
 
 def main() -> None:
-    cards = build_recipe_cards()
+    parser = argparse.ArgumentParser(description="构建或更新派生菜谱卡片")
+    parser.add_argument("--refresh-timing", action="store_true", help="只从现有步骤刷新时长")
+    args = parser.parse_args()
+    if args.refresh_timing:
+        records = json.loads(OUTPUT_PATH.read_text(encoding="utf-8"))
+        for record in records:
+            steps = tuple(record["steps"])
+            ingredients = [Ingredient.model_validate(item) for item in record["ingredients"]]
+            record["duration_min"] = (
+                None if missing_main_steps(steps, ingredients) else analyze_steps(steps).duration_min
+            )
+    else:
+        records = [card.model_dump(mode="json") for card in build_recipe_cards()]
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(
         json.dumps(
-            [card.model_dump(mode="json") for card in cards],
+            records,
             ensure_ascii=False,
             indent=2,
         )
@@ -273,22 +274,22 @@ def main() -> None:
     )
 
     role_counts: dict[str, int] = {}
-    for card in cards:
-        role_counts[card.role] = role_counts.get(card.role, 0) + 1
+    for record in records:
+        role_counts[record["role"]] = role_counts.get(record["role"], 0) + 1
 
-    print(f"✓ RecipeCard: {len(cards)}")
+    print(f"✓ RecipeCard: {len(records)}")
     print(f"✓ 写入: {OUTPUT_PATH.relative_to(PROJECT_ROOT)}")
     print(f"✓ role 分布: {role_counts}")
 
-    if cards:
-        first = cards[0]
+    if records:
+        first = records[0]
         print(
             "✓ first:",
-            first.dish_id,
-            first.name,
-            first.duration_min,
-            first.role,
-            first.cook_method,
+            first["dish_id"],
+            first["name"],
+            first["duration_min"],
+            first["role"],
+            first["cook_method"],
         )
 
 

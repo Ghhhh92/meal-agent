@@ -25,6 +25,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from dialog.constraint.slots import replacement_ingredients
+
 try:  # Python 3.11+
     from enum import StrEnum
 except ImportError:  # Python 3.10：StrEnum 是 3.11 新增，服务器运行环境就是 3.10
@@ -39,6 +41,7 @@ class Intent(StrEnum):
     PARTIAL_REPLACE = "partial_replace"
     PLAN_REJECT = "plan_reject"
     CLARIFY = "clarify"
+    CHECK = "check"
     CONFLICT_RESOLVE = "conflict_resolve"
     ROLLBACK = "rollback"
 
@@ -52,11 +55,16 @@ class Route:
     target: str | None = None
     # 局部替换时，用户点名要换成的菜（「把汤换成冬瓜汤」里的冬瓜汤）。没说或说的是条件时为 None。
     replacement: str | None = None
+    ingredients: tuple[str, ...] = ()
 
 
 def route(utterance: str, plan_dishes: Sequence[str] = ()) -> Route:
     """plan_dishes 是当前方案里的菜名；为空表示这段对话还没出过方案。"""
     text = _normalize(utterance)
+    if _RESTORE.search(text):
+        return Route(Intent.ROLLBACK, "rollback")
+    if _CHECK.search(text):
+        return Route(Intent.CHECK, "check_requirements")
 
     if plan_dishes:
         if _ROLLBACK.search(text):
@@ -65,7 +73,9 @@ def route(utterance: str, plan_dishes: Sequence[str] = ()) -> Route:
             return Route(Intent.PLAN_REJECT, "reject_whole")
         target = _replace_target(text, plan_dishes)
         if target is not None:
-            return Route(Intent.PARTIAL_REPLACE, "replace", target, _replacement(text))
+            replacement = _replacement(text)
+            ingredients = replacement_ingredients(replacement) if replacement else ()
+            return Route(Intent.PARTIAL_REPLACE, "replace", target, None if ingredients else replacement, ingredients)
 
     if _is_conflict(text):
         return Route(Intent.CONFLICT_RESOLVE, "opposite_preferences")
@@ -79,12 +89,20 @@ def route(utterance: str, plan_dishes: Sequence[str] = ()) -> Route:
 # ── 回溯 ─────────────────────────────────────────────────────────────────
 
 _EARLIER = r"(之前|刚才|刚刚|原来|上一个|上一版|上个|上次|第一个|第一版|最开始|一开始)"
+_RESTORE = re.compile(
+    rf"^(?:请|帮我)?(?:(?:恢复|还原)(?:到|成)?(?:{_EARLIER}|最初那版)"
+    r"|撤销(?:刚才|刚刚|上一次|上次|这次)?(?:的)?(?:换菜|修改|调整)?)(?:方案|那样)?(?:吧|。|！|!)?$"
+)
+_CHECK = re.compile(
+    r"(?:^|[，,。？！?!])\s*(?:请|帮我|再)?(?:检查|核对|复查)(?:一下)?"
+    r"|^(?:是不是|是否)(?:都)?满足|^为什么推荐|请给出[^。？！]*时间安排"
+)
 _ROLLBACK = re.compile(
     rf"(还是|就)想?(按|用|要|选|回到)?{_EARLIER}"
     rf"|回到{_EARLIER}"
     r"|(换|改|退)回(去|来|到|之前|原来)"
     # 「算了按刚才那样」。后面跟「说」的不算：「按刚才说的，不要辣」是重申条件，不是回到旧方案。
-    rf"|(按|照|用)着?{_EARLIER}(?!说|讲|提)"
+    rf"|(按|照|用)着?{_EARLIER}(?!说|讲|提|(?:那|这)?些食材|(?:的)?食材)"
     rf"|{_EARLIER}(那个|那套|那桌|那版|的)?(方案)?(挺好|更好|比较好|不错|好点)"
 )
 

@@ -29,10 +29,11 @@ class FakeBackend:
         self.cards = cards
 
     def backend(self):
+        by_id = {card.dish_id: card for card in self.cards}
         return turn.Backend(
             pool=lambda stack: [c for c in self.cards if _safe(c, stack)],
-            slot_check=lambda slot, stack: _safe(BY_ID[slot.recipe_id], stack),
-            recipes=BY_ID.get,
+            slot_check=lambda slot, stack: slot.recipe_id in by_id and _safe(by_id[slot.recipe_id], stack),
+            recipes=by_id.get,
         )
 
 

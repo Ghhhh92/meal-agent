@@ -1,7 +1,9 @@
 """通过真实 HTTP 连接覆盖 Mock 的两条响应头写入路径。"""
 
 import json
+from contextlib import suppress
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Queue
 from threading import Event, Thread
 
@@ -53,6 +55,82 @@ def live_mock(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "_store", store)
     yield from _serve()
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "choice", "timeout"),
+    [(200, "roles", False), (429, "", False), (200, "1. 未验证菜品", False), (200, "roles", True)],
+)
+def test_model_explanation_follows_the_rule_menu(live_mock, monkeypatch, status, choice, timeout):
+    requests = Queue()
+    release = Event()
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.put((self.path, self.headers.get("Authorization"), body))
+            if not release.wait(timeout=5):
+                return
+            payload = json.dumps({"choices": [{"message": {"content": choice}}]}).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(payload)
+
+    user_text = "我对鱼过敏，晚饭想吃两道菜"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+        thread = Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        monkeypatch.setenv("MEAL_AGENT_LLM_BASE_URL", f"http://127.0.0.1:{upstream.server_port}/v1")
+        monkeypatch.setenv("MEAL_AGENT_LLM_MODEL", "test-model")
+        monkeypatch.setenv("MEAL_AGENT_LLM_API_KEY", "test-key")
+        monkeypatch.setenv("MEAL_AGENT_LLM_TIMEOUT_S", "0.5" if timeout else "4")
+        monkeypatch.setattr(pipeline, "_model", None)
+        assert pipeline.configure_model()
+        connection = HTTPConnection(*live_mock, timeout=3)
+        try:
+            connection.request(
+                "POST",
+                "/v1/chat/completions",
+                body=json.dumps({"stream": True, "messages": [{"role": "user", "content": user_text}]}),
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            contents = []
+            assert response.status == 200
+            for line in response:
+                if line.startswith(b"data: {"):
+                    content = json.loads(line[6:])["choices"][0]["delta"].get("content")
+                    if content:
+                        contents.append(content)
+                if contents:
+                    break
+            assert contents and contents[0].startswith("为您安排")
+            path, auth, payload = requests.get(timeout=3)
+            assert path == "/v1/chat/completions" and auth == "Bearer test-key"
+            assert payload["model"] == "test-model" and payload["stream"] is False
+            sent = json.dumps(payload, ensure_ascii=False)
+            assert user_text not in sent and "过敏" not in sent and "会话" not in sent
+            if not timeout:
+                release.set()
+            for line in response:
+                if line.startswith(b"data: {"):
+                    contents.append(json.loads(line[6:])["choices"][0]["delta"].get("content", ""))
+                if line == b"data: [DONE]\n":
+                    break
+            else:
+                pytest.fail("流式回复没有正常结束")
+            text = "".join(contents)
+            assert "清蒸鲈鱼" not in text and "未验证菜品" not in text
+            assert pipeline.CORRECTION_HINT in text
+            success = status == 200 and choice == "roles" and not timeout
+            assert ("搭配说明：这份方案包括" in text) == success
+        finally:
+            release.set()
+            connection.close()
+            upstream.shutdown()
+            thread.join(timeout=5)
 
 
 @pytest.mark.parametrize("field", ["user", "session_id"])
@@ -129,8 +207,8 @@ def test_mock_rebuilt_session_id_stable_across_turns(mock_address):
     assert post(other) != first
 
 
-def test_mock_healthz_reports_ready(mock_address):
-    connection = HTTPConnection(*mock_address, timeout=5)
+def test_mock_healthz_reports_ready(live_mock):
+    connection = HTTPConnection(*live_mock, timeout=5)
     try:
         connection.request("GET", "/healthz")
         response = connection.getresponse()

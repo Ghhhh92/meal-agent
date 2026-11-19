@@ -148,6 +148,10 @@ def score_turn(
     pairs: list[tuple[PlanSlot, RecipeCard | None]] = [
         (slot, lookup(slot.recipe_id)) for slot in slot_list
     ]
+    generated = {
+        slot.recipe_id: card for slot, card in pairs
+        if slot.source == "generated" and card is not None and card.name == slot.dish_name
+    }
 
     if stack is None:
         report = ScoreReport()
@@ -158,10 +162,13 @@ def score_turn(
             stack,
             text=text,
             conflicts=stack.conflicts,
+            generated_cards=generated,
             tables=tables,
         )
 
-    hallucinated = [name for name in extract_dish_names(text) if name not in index.by_name]
+    known_generated = {card.name for card in generated.values()}
+    hallucinated = [name for name in extract_dish_names(text)
+                    if name not in index.by_name and name not in known_generated]
 
     hits: list[str] = []
     if avoid_words:

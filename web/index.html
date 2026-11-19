@@ -103,6 +103,11 @@
             <span>流式输出</span>
           </label>
         </div>
+        <details class="options member-options">
+          <summary>成员与营养估算</summary>
+          <div id="nutritionMembers"></div>
+          <button id="addNutritionMember" type="button" class="btn btn--text">添加成员</button>
+        </details>
       </div>
 
       <!-- 方案 -->
@@ -112,7 +117,10 @@
             <h3 class="panel__title" id="planTitle">当前方案</h3>
             <p class="panel__meta" id="planMeta">尚未生成</p>
           </div>
-          <span class="badge" id="planVersion" hidden></span>
+          <div class="plan__actions">
+            <span class="badge" id="planVersion" hidden></span>
+            <button class="btn btn--text" id="restorePlan" type="button" hidden>恢复上一版</button>
+          </div>
         </div>
 
         <div class="profile-card" id="profileCard" hidden></div>

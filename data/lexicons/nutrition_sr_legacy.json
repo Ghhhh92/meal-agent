@@ -1,0 +1,100 @@
+{
+  "source": "USDA FoodData Central SR Legacy 2018-04",
+  "source_url": "https://fdc.nal.usda.gov/download-datasets/",
+  "foods": {
+    "168448": {
+      "description": "Pumpkin, raw",
+      "per_100g": {
+        "fiber_g": 0.5,
+        "energy_kcal": 26.0,
+        "sugar_g": 2.76,
+        "fat_g": 0.1,
+        "protein_g": 1.0,
+        "sodium_mg": 1.0
+      }
+    },
+    "168482": {
+      "description": "Sweet potato, raw, unprepared (Includes foods for USDA's Food Distribution Program)",
+      "per_100g": {
+        "fiber_g": 3.0,
+        "sugar_g": 4.18,
+        "energy_kcal": 86.0,
+        "sodium_mg": 55.0,
+        "fat_g": 0.05,
+        "protein_g": 1.57
+      }
+    },
+    "169702": {
+      "description": "Millet, raw",
+      "per_100g": {
+        "fat_g": 4.22,
+        "energy_kcal": 378.0,
+        "fiber_g": 8.5,
+        "sodium_mg": 5.0,
+        "protein_g": 11.02
+      }
+    },
+    "169756": {
+      "description": "Rice, white, long-grain, regular, raw, unenriched",
+      "per_100g": {
+        "sugar_g": 0.12,
+        "protein_g": 7.13,
+        "fiber_g": 1.3,
+        "sodium_mg": 5.0,
+        "fat_g": 0.66,
+        "energy_kcal": 365.0
+      }
+    },
+    "171287": {
+      "description": "Egg, whole, raw, fresh",
+      "per_100g": {
+        "energy_kcal": 143.0,
+        "protein_g": 12.56,
+        "sodium_mg": 142.0,
+        "sugar_g": 0.37,
+        "fat_g": 9.51,
+        "fiber_g": 0.0
+      }
+    },
+    "173468": {
+      "description": "Salt, table",
+      "per_100g": {
+        "fiber_g": 0.0,
+        "sodium_mg": 38758.0,
+        "protein_g": 0.0,
+        "fat_g": 0.0,
+        "energy_kcal": 0.0,
+        "sugar_g": 0.0
+      }
+    },
+    "174158": {
+      "description": "Water, bottled, generic",
+      "per_100g": {
+        "protein_g": 0.0,
+        "fiber_g": 0.0,
+        "sodium_mg": 2.0,
+        "fat_g": 0.0,
+        "energy_kcal": 0.0,
+        "sugar_g": 0.0
+      }
+    }
+  },
+  "recipes": {
+    "r0182": {
+      "鸡蛋": "171287",
+      "温开水": "174158",
+      "盐": "173468"
+    },
+    "r0153": {
+      "大米": "169756",
+      "红薯": "168482",
+      "水": "174158"
+    },
+    "r1109": {
+      "大米": "169756",
+      "小米": "169702",
+      "南瓜": "168448",
+      "水": "174158"
+    }
+  }
+}

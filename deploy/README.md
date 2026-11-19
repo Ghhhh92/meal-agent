@@ -88,3 +88,27 @@ sudo chown -R ubuntu:ubuntu /var/lib/meal-agent /var/log/meal-agent
   **请在服务器上先跑 `--dry-run`**，把打印出来的命令看一遍再真跑。
 - `meal-agent.service` 是按线上配置复刻的参考件。线上那份可能有本仓库未记录的调整，
   覆盖前先 `systemctl cat meal-agent-mock` 对比。
+## Docker 镜像与交付自检
+
+在仓库根目录构建并启动：
+
+```bash
+docker build -t meal-agent:local .
+docker run --rm -p 127.0.0.1:8000:8000 meal-agent:local
+```
+
+镜像包含 API、派生菜谱、词表和用户档案。会话默认写入容器的 `/tmp/meal-agent`。
+网页从仓库运行 `python web/serve.py --api http://127.0.0.1:8000`，同源转发 API。
+需要接模型时在运行容器时注入 README 中的 `MEAL_AGENT_LLM_*` 环境变量。
+
+服务启动后执行：
+
+```bash
+python -m deploy.smoke http://127.0.0.1:8000
+python deploy/verify_public.py http://127.0.0.1:8000
+python scripts/evaluate_quality.py --browser-cases --url http://127.0.0.1:8000 --stream
+```
+
+真实模型联调时加跑 `python -m deploy.smoke http://127.0.0.1:8000 --expect-llm`。
+镜像提交前记录 `docker image inspect meal-agent:local --format '{{.Size}}'` 的结果，
+并用实际演示环境重复以上自检。

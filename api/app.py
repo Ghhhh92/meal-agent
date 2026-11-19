@@ -56,6 +56,7 @@ log = logging.getLogger("meal-agent.api")
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # 启动时接上真实检索和硬约束过滤，并预读菜谱卡片。测试里不进 lifespan，各自注入假后端。
     backend.install()
+    pipeline.configure_model()
     yield
 
 
@@ -97,7 +98,7 @@ async def http_error_handler(request: Request, exc: StarletteHTTPException) -> J
 
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
-    return {"status": "ok", "model": MODEL_NAME, "ready": True, "source": "skeleton"}
+    return {"status": "ok", "model": MODEL_NAME, **pipeline.runtime_status()}
 
 
 @app.get("/v1/models")
@@ -140,17 +141,21 @@ async def chat_completions(request: Request) -> Any:
     # 健康档案编号（契约 §4.1）：原样透传，合法性与 1–50 范围由 dialog 层校验。
     # 不传即 None —— 只靠对话内容工作，这是官方用例走的主路径。
     profile_id = body.get("profile_id")
+    try:
+        options = pipeline.nutrition_options(body)
+    except ValueError as exc:
+        return error_response(400, "INVALID_NUTRITION_MEMBERS", str(exc), param="nutrition_members")
 
     if body.get("stream") is True:
         headers.update({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         return StreamingResponse(
-            _event_stream(messages, session_id, trace_id, profile_id),
+            _event_stream(messages, session_id, trace_id, profile_id, **options),
             media_type="text/event-stream; charset=utf-8",
             headers=headers,
         )
 
     text, degraded = await asyncio.to_thread(
-        pipeline.answer_text, messages, session_id, trace_id, profile_id
+        pipeline.answer_text, messages, session_id, trace_id, profile_id, **options
     )
     return JSONResponse(
         {
@@ -187,8 +192,8 @@ def _messages_ok(messages: Any) -> bool:
 _END = object()
 
 
-def _open_pieces(messages: list[Any], session_id: str, profile_id: Any = None) -> Any:
-    return iter(pipeline.answer(messages, session_id, profile_id).pieces)
+def _open_pieces(messages: list[Any], session_id: str, profile_id: Any = None, options=None) -> Any:
+    return iter(pipeline.answer(messages, session_id, profile_id, **(options or {})).pieces)
 
 
 async def _wait_with_heartbeat(fn: Callable[..., Any], *args: Any, out: list[Any]) -> AsyncIterator[str]:
@@ -203,7 +208,7 @@ async def _wait_with_heartbeat(fn: Callable[..., Any], *args: Any, out: list[Any
 
 
 async def _event_stream(
-    messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None
+    messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None, **options
 ) -> AsyncIterator[str]:
     base = chunk_base(new_completion_id(), int(time.time()), MODEL_NAME)
     yield sse(role_chunk(base))
@@ -211,7 +216,7 @@ async def _event_stream(
     # 1. 启动后端，拿到片段迭代器
     box: list[Any] = []
     async for beat in _wait_with_heartbeat(
-        _open_pieces, messages, session_id, profile_id, out=box
+        _open_pieces, messages, session_id, profile_id, options, out=box
     ):
         yield beat
     try:

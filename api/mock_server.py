@@ -120,7 +120,7 @@ def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:
 
 def _produce_stream(
     messages: list[Any], session_id: str, trace_id: str,
-    events: Queue[tuple[str, Any]], stopped: Event, profile_id: Any = None,
+    events: Queue[tuple[str, Any]], stopped: Event, profile_id: Any = None, options=None,
 ) -> None:
     """阻塞后端在工作线程里运行；有界队列限制预取，对端断开后停止取片段。"""
     def send(kind: str, value: Any) -> bool:
@@ -136,7 +136,7 @@ def _produce_stream(
     try:
         if stopped.is_set():
             return
-        reply = pipeline.answer(messages, session_id, profile_id)
+        reply = pipeline.answer(messages, session_id, profile_id, **(options or {}))
         pieces = iter(reply.pieces)
         while not stopped.is_set():
             try:
@@ -171,9 +171,9 @@ class MockHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         route = self.path.split("?", 1)[0]
         if route == "/healthz":
-            # ready 按契约 §2.1：未就绪也返回 200，用字段表达。Mock 启动即可服务。
+            # ready 按契约 §2.1：未就绪也返回 200，用字段表达。
             self._send_json(
-                200, {"status": "ok", "model": MODEL_NAME, "ready": True, "source": "mock"}
+                200, {"status": "ok", "model": MODEL_NAME, **pipeline.runtime_status()}
             )
         elif route == "/v1/models":
             self._send_json(
@@ -271,13 +271,19 @@ class MockHandler(BaseHTTPRequestHandler):
         # 健康档案编号（契约 §4.1）。不传就是 None —— 系统只靠对话内容工作，
         # 这是主路径（官方 20 组用例本身就不带档案编号），必须始终可用。
         profile_id = _profile_id_of(body)
+        try:
+            options = pipeline.nutrition_options(body)
+        except ValueError as exc:
+            self._send_json(400, {"error": {"message": str(exc), "code": "INVALID_NUTRITION_MEMBERS",
+                                            "type": "invalid_request_error", "param": "nutrition_members"}})
+            return
 
         if bool(body.get("stream")):
-            degraded = self._send_stream(messages, session_id, trace_id, profile_id)
+            degraded = self._send_stream(messages, session_id, trace_id, profile_id, **options)
         else:
             # 非流式收集整段；流式直接消费片段，不能在发送 SSE 前等完整回答。
             reply, degraded = pipeline.answer_text(
-                messages, session_id, trace_id, profile_id
+                messages, session_id, trace_id, profile_id, **options
             )
             self._send_json(
                 200,
@@ -355,7 +361,7 @@ class MockHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def _send_stream(
-        self, messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None
+        self, messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None, **options
     ) -> bool:
         """SSE 流式响应。分块结构与 contracts/api.md §4.2 完全一致。"""
         completion_id = f"chatcmpl-mock-{trace_id}"
@@ -380,7 +386,7 @@ class MockHandler(BaseHTTPRequestHandler):
         stopped = Event()
         worker = Thread(
             target=_produce_stream,
-            args=(messages, session_id, trace_id, events, stopped, profile_id),
+            args=(messages, session_id, trace_id, events, stopped, profile_id, options),
             daemon=True,
         )
         buf = SentenceBuffer()
@@ -468,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[mock] %(levelname)s %(name)s: %(message)s")
 
     backend.install()
+    pipeline.configure_model()
     server = MockServer((args.host, args.port), MockHandler)
     host, port = server.server_address[0], server.server_address[1]
     print(f"[mock] 已启动 http://{host}:{port}")

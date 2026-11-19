@@ -130,11 +130,14 @@ def drop_unsafe_items(ctx: Merge) -> None:
             if hit is None:
                 keep.append(item)
                 continue
+            note = f"「{item}」在过敏或忌口清单里，{label}不考虑它。"
+            if attr == "must_use":
+                note += "可以从当前方案里选替代菜，或告诉我您还想用哪种食材。"
             ctx.conflict(
                 "hard_soft",
                 [hit, f"{section_name}.{attr}:{item}"],
                 "explained",
-                f"「{item}」在过敏或忌口清单里，{label}不考虑它。",
+                note,
             )
         if len(keep) != len(items):
             setattr(section, attr, keep)

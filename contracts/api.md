@@ -99,6 +99,7 @@
 | `session_id` | string | 否 | 见 §3 |
 | `user` | string | 否 | 见 §3 |
 | `profile_id` | int | 否 | 档案编号 1–50。接入层验证类型、范围和档案存在性；无效时忽略，不报错、不清除已有有效绑定 |
+| `nutrition_members` | array | 否 | 本地逐人估算设置。每项需要 `name`，可提供 `profile_id`、正数 `share`（默认 1）、`max_sodium_mg` 和 `min_protein_g`。省略保留会话设置，传空数组清除成员设置。已有硬约束继续生效。 |
 | `constraints` | object | 否 | 可选的**业务条件局部补丁**，主要供内部调试；不是完整 `ConstraintStack`。软偏好及可覆盖业务字段优先于本轮自然语言，硬约束遵守只增不减和显式撤销规则 |
 | `temperature` / `top_p` / `max_tokens` | number | 否 | 接受但可以忽略，不因取值报错 |
 
