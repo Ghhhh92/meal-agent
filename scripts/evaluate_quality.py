@@ -18,6 +18,8 @@ from deploy.verify_public import post_chat  # noqa: E402
 from dialog.session import SessionStore  # noqa: E402
 from eval.driver import fill, run_case  # noqa: E402
 from eval.scorer import extract_dish_names  # noqa: E402
+from solver.schema import RecipeCard  # noqa: E402
+from verify.diet import diet_violation, load_diet_classes  # noqa: E402
 
 CASES = {
     "count": ["两个人吃晚饭，只要两道菜"],
@@ -66,21 +68,6 @@ LOCAL_CASES = {
 }
 
 CHICKEN = ("鸡肉", "鸡翅", "鸡腿", "鸡胸")
-ANIMAL = (
-    "鸡蛋",
-    "蛋液",
-    "蛋黄",
-    "牛奶",
-    "奶油",
-    "黄油",
-    "芝士",
-    "蚝油",
-    "鱼",
-    "牛排",
-    "猪肉",
-    "鸡肉",
-    "虾",
-)
 
 
 def assess(case_id, rows):
@@ -180,11 +167,8 @@ def assess(case_id, rows):
             and initial_ids[1:] == final_ids[1:]
         )
     if case_id == "vegan":
-        return (
-            bool(cards)
-            and all(card["meat_veg"] == "素" for card in cards)
-            and not any(term in name for name in ingredients for term in ANIMAL)
-        )
+        vegan = load_diet_classes()["vegan"]
+        return bool(cards) and all(diet_violation(RecipeCard.model_validate(card), vegan) is None for card in cards)
     if case_id == "rollback":
         return bool(initial_ids) and initial_ids == final_ids
     if case_id == "empty":
