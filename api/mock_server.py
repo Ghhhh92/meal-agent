@@ -90,7 +90,7 @@ def _profile_id_of(body: dict[str, Any]) -> Any:
     编号的类型与 1–50 范围由 dialog/constraint.initial_stack 判定（契约 §4.4 步骤 3）：
     非法值在那边被忽略、并保留已有绑定。这里若自己判一遍，两处口径迟早分叉。
     """
-    return body.get("profile_id")
+    return pipeline.profile_id_of(body)
 
 
 def resolve_session(body: dict[str, Any], headers: Any) -> tuple[str, str]:

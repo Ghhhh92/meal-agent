@@ -220,3 +220,35 @@ def test_cache_without_history_fingerprint_is_rebuilt(live):
     pipeline._store.save("s-1", state)
     assert "清蒸鲈鱼" not in _say(_user(h, "换一道"))[0]
     assert "鱼" in pipeline._store.get("s-1")["stack"]["hard"]["allergens"]
+
+
+# ── 档案字段兼容（2026-11-20）─────────────────────────────────────────────
+#
+# 组委会答疑里问过「user id 是不是 1–50 的整数」，评测侧可能把档案编号放在
+# OpenAI 标准的 user 字段。原来只认 profile_id，实测 user=11 与不传档案结果一致，
+# 档案约束静默丢失。
+
+
+def test_profile_id_prefers_explicit_field():
+    from api import pipeline
+
+    assert pipeline.profile_id_of({"profile_id": 3, "user": 11}) == 3
+    assert pipeline.profile_id_of({"profile_id": None, "user": 11}) == 11
+
+
+def test_profile_id_falls_back_to_numeric_user():
+    from api import pipeline
+
+    assert pipeline.profile_id_of({"user": 11}) == 11
+    assert pipeline.profile_id_of({"user": "11"}) == 11
+    assert pipeline.profile_id_of({"user": " 7 "}) == 7
+
+
+def test_profile_id_ignores_non_profile_user():
+    from api import pipeline
+
+    assert pipeline.profile_id_of({"user": "eval-01"}) is None
+    assert pipeline.profile_id_of({"user": 0}) is None
+    assert pipeline.profile_id_of({"user": 51}) is None
+    assert pipeline.profile_id_of({"user": True}) is None  # bool 是 int 子类，必须挡掉
+    assert pipeline.profile_id_of({}) is None

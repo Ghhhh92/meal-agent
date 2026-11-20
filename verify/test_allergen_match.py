@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+from solver.schema import HardConstraints, RecipeCard
 from verify.allergen_match import (
     AllergenTables,
     allergen_hits,
@@ -14,6 +15,7 @@ from verify.allergen_match import (
     text_hits,
 )
 from verify.conftest import PROJECT_ROOT, make_card
+from verify.hard_filter import filter_candidates
 
 # ── 归一 + 上位展开（契约 §4.2，真实词表）────────────────────────────────
 
@@ -119,3 +121,55 @@ def test_consistency_with_dialog_temp_impl(real_tables):
     assert raw_values, "档案里应至少有一条过敏表述"
     for raw in raw_values:
         assert expand_allergens([raw], real_tables) == dialog_expand([raw])
+
+
+# ── 豆制品：词表补全（2026-11-20）─────────────────────────────────────────
+#
+# 「豆制品」原来只展开成 ['黄豆','豆制品']，只能命中名字恰好叫「豆制品」的配料。
+# 实测禁用豆制品后仍有 43 道含豆腐/千张/腐竹的菜通过，档案 11（豆制品过敏）会推荐
+# 「西红柿豆腐羹」。这里把库里出现过的豆制品配料名逐个补进展开表。
+
+# 含「豆」字但不是豆制品：日本豆腐/玉子豆腐/鸡蛋豆腐是蛋制品；
+# 蒸鱼豆豉油是酱油类调味料（在过敏原豁免清单里）；豆豉鲮鱼罐头的 alias 指向「鱼」，
+# 按豆制品展开会把「鱼」带进来，误伤所有鱼类菜。
+_DOUZHIPIN_EXCEPTIONS = ("日本豆腐", "玉子豆腐", "鸡蛋豆腐", "蒸鱼豆豉油", "豆豉鲮鱼罐头")
+
+
+def test_douzhapin_expansion_covers_real_ingredient_names(real_tables):
+    """库里的豆制品配料名都要能被「豆制品」覆盖 —— 直接命中，或经 alias 归一后命中。"""
+    atoms = set(expand_allergens(["豆制品"], real_tables))
+    uncovered = [
+        name
+        for name in ("豆腐", "千张", "腐竹", "内酯豆腐盒", "油豆腐", "素鸡", "红腐乳", "豆腐方", "豆豉")
+        if name not in atoms and real_tables.alias.get(name, name) not in atoms
+    ]
+    assert uncovered == [], f"这些配料没被「豆制品」覆盖：{uncovered}"
+
+
+def test_douzhapin_expansion_does_not_pull_in_other_allergens():
+    """展开不能把「鱼」「虾」带进来，否则豆制品过敏会禁掉所有鱼虾菜。"""
+    atoms = set(expand_allergens(["豆制品"]))
+    assert "鱼" not in atoms and "虾" not in atoms
+
+
+def test_douzhapin_excludes_tofu_dishes_from_catalog():
+    """档案级回归：禁用豆制品后，库里不能再留下含豆腐/千张/腐竹的菜。"""
+    import re
+
+    cards = [
+        RecipeCard.model_validate(item)
+        for item in json.loads((PROJECT_ROOT / "data/processed/recipe_cards.json").read_text(encoding="utf-8"))
+    ]
+    kept = filter_candidates(cards, HardConstraints(allergens=expand_allergens(["豆制品"])))
+    pattern = re.compile("豆腐|豆干|豆皮|腐竹|千张|油豆腐|豆豉|腐乳|素鸡")
+    leaked = []
+    for card in kept:
+        hits = [
+            name
+            for item in card.ingredients
+            for name in [item.normalized or item.name]
+            if pattern.search(name) and not any(exc in name for exc in _DOUZHIPIN_EXCEPTIONS)
+        ]
+        if hits:
+            leaked.append((card.name, hits))
+    assert leaked == [], f"仍有 {len(leaked)} 道豆制品菜漏过：{leaked[:5]}"

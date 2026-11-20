@@ -434,8 +434,6 @@ def _data_with(profile, **lexicons):
         (["螃蟹", "蟹"], ["蟹"]),
         # 坚果展开后不含花生，两者并存不报错。
         (["坚果", "花生"], ["杏仁", "开心果", "松子", "核桃", "腰果", "花生", "榛子"]),
-        # 「豆制品」展开后包含自己，不会无限展开。
-        (["豆制品"], ["豆制品", "黄豆"]),
         # 词典里没有的过敏原原样保留，不丢。
         (["芝麻", "虾仁"], ["芝麻", "虾"]),
     ],
@@ -444,6 +442,17 @@ def test_allergens_are_normalized_expanded_and_sorted(raw, expected):
     stack = _start(7, _data_with({"id": 7, "过敏食材": raw}))
     assert stack.hard.allergens == sorted(expected)
     assert stack.hard.allergen_source == raw
+
+
+def test_douzhapin_expands_to_itself_without_recursion():
+    """「豆制品」展开后包含自己，且不会无限展开。
+
+    2026-11-20 词表扩容后不再逐项比对字面列表（原来只断言 ['豆制品','黄豆']，
+    而那时豆腐/千张/腐竹根本进不来），改为断言包含关系 + 去重。
+    """
+    stack = _start(7, _data_with({"id": 7, "过敏食材": ["豆制品"]}))
+    assert {"豆制品", "黄豆"} <= set(stack.hard.allergens)
+    assert len(stack.hard.allergens) == len(set(stack.hard.allergens))
 
 
 def test_allergen_rules_come_from_lexicon_files():
