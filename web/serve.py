@@ -34,6 +34,11 @@ CARDS_PATH = PROJECT_ROOT / "data/processed/recipe_cards.json"
 PROFILES_PATH = PROJECT_ROOT / "data/raw/profiles_50.json"
 CASES_PATH = PROJECT_ROOT / "data/raw/dialogue_cases_20.json"
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from gen.supplement import recipe_options  # noqa: E402
+
 # 转发给后端的路径前缀；其余 GET 一律按静态文件处理
 PROXY_PREFIXES = ("/v1/", "/healthz")
 # 转发时透传的请求头 / 响应头（小写比较）
@@ -60,6 +65,7 @@ log = logging.getLogger("meal-agent.web")
 def recipe_index() -> dict[str, dict]:
     """菜名 → 精简后的菜谱卡片。同名菜只保留第一条。"""
     cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    cards.extend(card.model_dump() for card in recipe_options().values())
     index: dict[str, dict] = {}
     for card in cards:
         name = card.get("name")

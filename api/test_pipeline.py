@@ -5,10 +5,12 @@
 
 import pytest
 
+from api import backend as recipe_backend
 from api import pipeline
 from api.session import rebuild_session_id
 from dialog.session import SessionStore
 from dialog.test_turn import FakeBackend
+from eval.scorer import extract_dish_names
 
 
 @pytest.fixture
@@ -45,6 +47,73 @@ def test_without_backend_keeps_skeleton(monkeypatch):
     monkeypatch.setattr(pipeline, "BACKEND", None)
     text = "".join(pipeline.answer([{"role": "user", "content": "晚饭"}], "s").pieces)
     assert text.startswith("【骨架响应】")
+
+
+def test_vague_meal_asks_once_and_keeps_later_allergy(live):
+    history = _user([], "今晚吃啥")
+    first, _ = _say(history)
+    assert first.startswith("这顿几个人吃？") and len(extract_dish_names(first)) == 3
+    second, _ = _say(_user(history, "两个人，我对鱼过敏"))
+    assert "2人" in second and "这顿几个人吃？" not in second
+    again, _ = _say(_user(history, "继续按上面的条件"))
+    assert "清蒸鲈鱼" not in again and "这顿几个人吃？" not in again
+
+
+def test_catalog_mode_drops_supplements_even_when_restoring(live, monkeypatch):
+    class Model:
+        def complete(self, messages, *, timeout=None):
+            return "count" if "补位菜" not in messages[0]["content"] else "1"
+
+    assert recipe_backend.install()
+    monkeypatch.delenv("MEAL_AGENT_RECIPE_MODE", raising=False)
+    monkeypatch.setattr(pipeline, "_model", Model())
+    history = _user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜")
+    first, _ = _say(history)
+    assert "【新拟】" in first
+    _say(_user(history, "我对胡萝卜过敏"))
+    monkeypatch.setenv("MEAL_AGENT_RECIPE_MODE", "catalog-only")
+    text, _ = _say(_user(history, "恢复上一版"))
+    assert not extract_dish_names(text) and "【新拟】" not in "\n".join(extract_dish_names(text))
+    strict, _ = _say(_user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜"), "strict")
+    assert all(not name.startswith("【新拟】") for name in extract_dish_names(strict))
+    assert "未满足" in strict
+
+
+def test_local_model_maps_soft_preferences_and_fills_reviewed_library_gaps(live, monkeypatch):
+    observed = []
+
+    class Model:
+        def complete(self, messages, *, timeout=None):
+            system = messages[0]["content"]
+            observed.append((system, messages[1]["content"], timeout))
+            if "映射" in system:
+                return "light"
+            if "补位菜" in system:
+                return "2"
+            return "count"
+
+    assert recipe_backend.install()
+    monkeypatch.setattr(pipeline, "_model", Model())
+    history = _user([], "两个人吃晚饭，口味想要温和一些")
+    text, _ = _say(history)
+    assert "偏好清淡" in text and "搭配说明" in text
+    assert observed[0][1] == "口味想要温和一些"
+
+    pantry = _user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜")
+    text, _ = _say(pantry, "pantry")
+    assert any("补位菜" in system for system, _, _ in observed)
+    names = extract_dish_names(text)
+    assert len(names) == 2 and all(name.startswith("【新拟】") for name in names)
+    state = pipeline._store.get("pantry")["stack"]
+    slot = state["plan_versions"][-1]["slots"][0]
+    card = recipe_backend.lookup(slot["recipe_id"])
+    assert slot["source"] == "generated" and card.steps
+    assert {item.normalized for item in card.ingredients} <= {"南瓜", "胡萝卜", "白菜", "清水"}
+    text, intent = _say(_user(pantry, f"我对{card.ingredients[0].name}过敏，继续只用之前那些食材"), "pantry")
+    assert intent == "constraint_append"
+    assert names[0] not in extract_dish_names(text)
+    restored, _ = _say(_user(pantry, "恢复上一版"), "pantry")
+    assert extract_dish_names(restored) and names[0] not in extract_dish_names(restored)
 
 
 def test_acceptance_swap_reject_then_back(live):

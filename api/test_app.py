@@ -34,10 +34,13 @@ def _content(chunks):
 # ── 基础端点 ────────────────────────────────────────────────────────────────
 
 
-def test_healthz():
-    r = client.get("/healthz")
-    assert r.status_code == 200
-    assert r.json()["status"] == "ok" and r.json()["ready"] is True
+def test_healthz(monkeypatch):
+    monkeypatch.setattr(pipeline, "BACKEND", None)
+    monkeypatch.setattr(pipeline, "_model", None)
+    with TestClient(app_module.app) as live_client:
+        r = live_client.get("/healthz")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok" and r.json()["ready"] is True
 
 
 def test_models():

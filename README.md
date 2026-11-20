@@ -52,10 +52,41 @@ python api/mock_server.py --host 127.0.0.1 --port 8000
 #   若提示找不到 Python（装了但没进 PATH）：set MEAL_AGENT_PYTHON=C:\path\to\python.exe
 # 另开一个终端：
 curl -s http://127.0.0.1:8000/healthz
-# 预期：{"status": "ok", "model": "meal-agent", "ready": true, "source": "mock"}
+# 预期：ready 为 true，source 为 rule（启用模型时为 rule+llm）
 ```
 
 `verify_dataset.py` 只用 Python 标准库（3.9+），不需要 `pip install`。`mock_server.py` 的回答走 `api/pipeline`，需要 Python 3.11+ 和 `pip install pydantic`。
+
+### 接入外部模型 API
+
+使用 `--recipe-mode catalog-only` 仅推荐库内菜，默认使用 `local`（可补位）。`/healthz` 返回 `recipe_mode`。网页的「成员与营养估算」支持不同份量和本餐目标。可用「两个人吃晚饭，只要一道菜，家里只有大米和红薯」体验红薯米饭估算。
+
+对话接口可选 `nutrition_members` 数组，成员使用 `name`、可选的 `profile_id`、`share`（默认 1）、`max_sodium_mg` 和 `min_protein_g`。省略该数组保留本会话设置，传空数组关闭成员估算设置。成员档案引入的硬约束在本会话中继续生效。估算采用 USDA SR Legacy 2018-04 的参考食材和原菜谱所列重量。
+
+通过 `python scripts/evaluate_quality.py --url http://127.0.0.1:8080 --stream --local-regression` 可重放五组模型版多轮回归。
+
+本地可运行 `python scripts/run_local.py --deepseek` 同时启动网页和 API，并在终端提示时输入密钥。默认网页地址为 `http://127.0.0.1:8080/`。去掉 `--deepseek` 可使用规则模式或已有的环境变量配置。
+
+服务启动前设置以下环境变量，适用于 `python api/mock_server.py` 和 `python -m api.app`。
+
+| 变量 | 用途 |
+|---|---|
+| `MEAL_AGENT_LLM_BASE_URL` | OpenAI 兼容接口基址，例如 `https://provider.example/v1`。也接受以 `/chat/completions` 结尾的完整地址。 |
+| `MEAL_AGENT_LLM_MODEL` | 服务商提供的模型 ID。与接口基址同时配置。 |
+| `MEAL_AGENT_LLM_API_KEY` | 通过服务的环境变量或密钥管理注入，作为 Bearer 凭据。无鉴权的本地网关可留空。 |
+| `MEAL_AGENT_LLM_TIMEOUT_S` | 从开始调用到放弃等待的秒数，默认 `2.5`。 |
+
+模型搭配说明请求只传当前菜单的候选说明，程序将选中的说明加到规则回复末尾。未配置模型时走规则回复。上游超时、限流、不可用或返回未知选项时，继续返回完整的规则回复。
+
+本地启用模型后，规则无法理解且符合口味偏好格式的短句也可以映射到既有软偏好。该调用只传符合格式的短句，不传整段对话。过敏、忌口等条件仍由规则读取。菜谱库凑不齐时，可以从程序构建并复核过的蔬菜菜谱中补位，页面标注「新拟」并显示配料和做法。
+
+配置完成后可用 `python -m eval.runner --llm real --limit 1` 做短联调。随后用以下请求核对现有流式入口，预期先看到菜单，随后看到「搭配说明」及 `[DONE]`。
+
+```bash
+curl -sN http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  --data '{"model":"meal-agent","stream":true,"messages":[{"role":"user","content":"两个人吃晚饭，三菜一汤"}]}'
+```
 
 ---
 

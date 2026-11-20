@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dialog.constraint.lexicon import Data, load_data
+from verify.diet import load_diet_classes
 
 # 「几个人」没说具体数：先按 4 人出方案，people_source 记为 inferred_default，生成层照常说明。
 SEVERAL_PEOPLE = 4
@@ -188,6 +189,17 @@ def _forbidden(clause: str, data: Data) -> list[_Hit]:
         for item in _split_items(m.group("x"))
         if _known_ingredient(item, data)
     ]
+    return hits
+
+
+def _diet(clause: str, data: Data) -> list[_Hit]:
+    hits = []
+    for tag, diet in load_diet_classes().items():
+        for phrase in diet.phrases:
+            start = clause.find(phrase)
+            if start >= 0 and not re.search(r"(?:不需要|不用|不要|(?:不是|不必|非))$", clause[:start]):
+                hits.append(_Hit("hard.forbidden_tags", tag, "rule:饮食类别", (start, start + len(phrase))))
+                break
     return hits
 
 
@@ -425,6 +437,7 @@ def _dishes(clause: str, data: Data) -> list[_Hit]:
 
 _MINUTES = re.compile(rf"(?P<n>{_NUM})?(个)?(?P<half>半)?(个)?(?P<unit>分钟|小时|钟头)")
 _PER_DISH = re.compile(r"每(道|个)菜?|单(道|个)菜|一道菜")
+_NO_PREP = re.compile(r"(?:没有|没|未)提前(?:备料|准备)|来不及(?:腌制?|备料)|现在就要做|马上做")
 _HARD_TO_MAKE = re.compile(
     r"(别|不要|不想|不能|不用|不愿意?)[^，。]{0,4}?太(难|复杂|麻烦|费事|费劲|折腾)"
     r"|太(难|复杂|麻烦|费事|费劲|折腾)[^，。]{0,3}?(不行|不要|算了|搞不定|做不来)"
@@ -433,6 +446,9 @@ _EASY = re.compile(r"简单|省事|方便|快手|好做|容易做")
 
 
 def _time(clause: str, data: Data) -> list[_Hit]:
+    hits = []
+    if prep := _NO_PREP.search(clause):
+        hits.append(_Hit("time_budget.prep_ahead_ok", False, "rule:备料抽取", prep.span()))
     for m in _MINUTES.finditer(clause):
         n = _to_int(m.group("n")) if m.group("n") else 0
         if n is None or (not m.group("n") and not m.group("half")):
@@ -441,8 +457,9 @@ def _time(clause: str, data: Data) -> list[_Hit]:
         minutes = n * 60 + (30 if m.group("half") else 0) if hours else n
         if minutes >= 1:
             path = "per_dish_max_minutes" if _PER_DISH.search(clause) else "max_minutes"
-            return [_Hit(f"time_budget.{path}", minutes, "rule:时长抽取", m.span())]
-    return []
+            hits.append(_Hit(f"time_budget.{path}", minutes, "rule:时长抽取", m.span()))
+            break
+    return hits
 
 
 def _difficulty(clause: str, data: Data) -> list[_Hit]:
@@ -486,6 +503,32 @@ def _inventory(clause: str, data: Data) -> list[_Hit]:
     if (m := _STRICT.search(clause)) and not any(h.path == "inventory.strict" for h in hits):
         hits.append(_Hit("inventory.strict", True, "rule:食材抽取", m.span()))
     return hits
+
+
+_MUST = re.compile(r"(?:必须(?:要)?(?:用|做|放|加|有)|一定(?:得|要)(?:用|有|放|加|做)|得有|要放)(?:上)?(?:一[道份盘])?(?P<items>[一-鿿、]{1,24})")
+_INGREDIENT_REPLACEMENT = re.compile(r"^(?:含有?|带有?|放了?|用|加了?|有)(?P<items>[一-鿿、]+?)的(?:一道)?菜$")
+
+
+def _recognized_ingredients(text: str, data: Data) -> tuple[str, ...]:
+    return tuple(
+        data.ingredient_alias.get(item, item)
+        for item in _split_items(text)
+        if _known_ingredient(item, data)
+    )
+
+
+def replacement_ingredients(text: str) -> tuple[str, ...]:
+    match = _INGREDIENT_REPLACEMENT.fullmatch(text)
+    return _recognized_ingredients(match["items"], load_data()) if match else ()
+
+
+def _must_use(clause: str, data: Data) -> list[_Hit]:
+    return [
+        _Hit("inventory.must_use", items, "rule:必用食材", match.span())
+        for match in _MUST.finditer(clause)
+        if not re.search(r"(?:不|没|无需)$", clause[:match.start()])
+        if (items := _recognized_ingredients(match["items"].removesuffix("做菜").removesuffix("做"), data))
+    ]
 
 
 # ── 功效、口感 ──
@@ -538,6 +581,7 @@ def _dish_wishes(clause: str, data: Data) -> list[_Hit]:
 _EXTRACTORS = (
     _allergy,
     _forbidden,
+    _diet,
     taste_hits,
     _groups,
     _people,
@@ -548,6 +592,7 @@ _EXTRACTORS = (
     _difficulty,
     _shared,
     _inventory,
+    _must_use,
     _efficacy,
     _texture,
     _dish_wishes,

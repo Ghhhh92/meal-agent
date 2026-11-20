@@ -15,9 +15,8 @@ CI 调用的就是这两条（**命令是硬编码的，本文件的 CLI 必须�
     python -m eval.runner --suite all --limit 5  # 冒烟
     python -m eval.runner --suite all --stateless # 无状态重建路径一致性
 
-关于 ``--llm``：``gen/`` 目前**尚未接入 LLM**（架构里 L4 措辞层仍是模板），所以
-``--llm real`` 会被记录下来但不改变行为；参数保留是为了**契约稳定**——等 gen/ 上线时
-CI 不必改。
+``--llm mock`` 使用规则回复。配置模型环境变量后，可用 ``--llm real --limit 1``
+联调外部模型，搭配说明降级计为联调失败。
 """
 
 from __future__ import annotations
@@ -135,10 +134,12 @@ def run_suite(
     run_tag = f"eval-{datetime.now():%m%d%H%M%S}"
 
     scores = []
+    degraded = 0
     for case in cases:
         runs = driver.run_case(case, run_tag, stateless=stateless)
         avoid_now: list[str] = []
         for run in runs:
+            degraded += int(run.degraded)
             avoid_now += case["avoid"].get(run.turn, [])
             scores.append(
                 score_turn(
@@ -158,7 +159,7 @@ def run_suite(
                     error=run.error,
                 )
             )
-    return scores, aggregate(scores)
+    return scores, {**aggregate(scores), "degraded": degraded}
 
 
 def _decide(suite: str, summary: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -276,8 +277,9 @@ def main(argv: list[str] | None = None) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="meal-agent-eval-"))
     pipeline._store = SessionStore(db_path=tmp / "sessions.db")
 
-    if args.llm == "real" and not args.quiet:
-        print("[NOTE] gen/ 尚未接入 LLM，本次仍走模板措辞路径（--llm 仅为契约稳定保留）")
+    if args.llm == "real" and not pipeline.configure_model():
+        print("[FATAL] 未启用模型，请检查 MEAL_AGENT_LLM_* 配置", file=sys.stderr)
+        return 2
 
     cases = load_cases(args.cases, limit=args.limit)
     if not cases:
@@ -286,6 +288,9 @@ def main(argv: list[str] | None = None) -> int:
 
     scores, summary = run_suite(cases, stateless=args.stateless)
     passed, reasons = _decide(args.suite, summary)
+    if args.llm == "real" and summary["degraded"]:
+        passed = False
+        reasons.append(f"模型搭配说明降级 {summary['degraded']} 轮")
     stem = _write_report(
         args.out,
         suite=args.suite,

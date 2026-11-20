@@ -34,6 +34,7 @@ class TurnRun:
     slots: tuple[PlanSlot, ...] = ()
     stack: ConstraintStack | None = None
     crashed: bool = False
+    degraded: bool = False
     error: str | None = None
     notes: tuple[str, ...] = field(default_factory=tuple)
 
@@ -84,11 +85,13 @@ def run_case(case: dict[str, Any], run_tag: str, *, stateless: bool = False) -> 
             cap.last = None
             t0 = time.perf_counter()
             crashed = False
+            degraded = False
             error: str | None = None
             try:
                 reply = pipeline.answer(list(messages), sid, case.get("profile_id"))
                 text_out = "".join(str(p) for p in reply.pieces)
                 intent = reply.intent
+                degraded = reply.degraded
             except Exception:
                 # pipeline.answer 抛异常时，HTTP 层会走 answer_text 的兜底。
                 # 评测侧把"必须靠兜底才活得下来"当作失败信号记下来（红线③）。
@@ -110,6 +113,7 @@ def run_case(case: dict[str, Any], run_tag: str, *, stateless: bool = False) -> 
                     slots=slots,
                     stack=result.stack if result is not None else None,
                     crashed=crashed,
+                    degraded=degraded,
                     error=error,
                     notes=tuple(result.notes) if result is not None else (),
                 )

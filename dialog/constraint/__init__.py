@@ -235,6 +235,8 @@ def _merge_other(ctx: Merge, f: Found) -> None:
     elif f.path in ("structure.meat_veg_ratio", "structure.cold_hot_ratio"):
         # 用户点名的比例要照做，不留容差。
         value = RatioTarget(target=value, tolerance=0)
+    elif f.path == "inventory.must_use":
+        value = list(dict.fromkeys([*section.must_use, *value]))
     elif isinstance(value, tuple):
         value = list(value)
     setattr(section, attr, value)

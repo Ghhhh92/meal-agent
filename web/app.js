@@ -15,6 +15,7 @@
     form: $("composer"), input: $("input"), send: $("sendBtn"),
     profile: $("profile"), stream: $("streamToggle"),
     planTitle: $("planTitle"), planMeta: $("planMeta"), planVersion: $("planVersion"),
+    restorePlan: $("restorePlan"),
     profileCard: $("profileCard"), dishes: $("dishes"), notes: $("notes"),
     mTtft: $("mTtft"), mTotal: $("mTotal"), mTurns: $("mTurns"),
     drawer: $("drawer"), drawerRole: $("drawerRole"), drawerTitle: $("drawerTitle"),
@@ -63,7 +64,8 @@
       const ok = r.ok && d.status === "ok";
       el.status.classList.toggle("is-ok", ok);
       el.status.classList.toggle("is-down", !ok);
-      text.textContent = ok ? (d.ready ? "服务在线" : "服务启动中") : "服务异常";
+      const mode = {rule: "规则模式", "rule+llm": "规则模式 · 已配置模型"}[d.source];
+      text.textContent = ok ? (d.ready ? (mode || "服务在线") : "服务启动中") : "服务异常";
     } catch {
       el.status.classList.remove("is-ok");
       el.status.classList.add("is-down");
@@ -177,13 +179,42 @@
   function setBusy(busy) {
     state.busy = busy;
     el.send.disabled = busy;
+    el.restorePlan.disabled = busy;
     el.send.textContent = busy ? "生成中" : "发送";
     el.chips.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
   }
 
+  const memberRows = $("nutritionMembers");
+  function nutritionMember() {
+    if (memberRows.children.length >= 20) return;
+    const name = h("input", {name: "name", required: true, maxlength: 24, type: "text"});
+    const profile = h("select", {name: "profile_id"}, h("option", {value: ""}, "不使用档案"),
+      ...state.profiles.map((item) => h("option", {value: item.id}, `档案 ${item.id}`)));
+    const number = (name, min, value) => h("input", {name, type: "number", min, value, step: "any"});
+    const row = h("div", {class: "member-row"},
+      h("label", {class: "field"}, "名称", name),
+      h("label", {class: "field"}, "档案", profile),
+      h("label", {class: "field"}, "相对份量", number("share", 0.01, 1)),
+      h("label", {class: "field"}, "本餐钠上限（毫克）", number("max_sodium_mg", 0)),
+      h("label", {class: "field"}, "本餐蛋白质下限（克）", number("min_protein_g", 0)),
+      h("button", {type: "button", class: "btn btn--text", onclick: () => row.remove()}, "移除"));
+    memberRows.append(row);
+    name.focus();
+  }
+  $("addNutritionMember").addEventListener("click", nutritionMember);
+
   async function send(text) {
     text = text.trim();
     if (!text || state.busy) return false;
+    const members = [];
+    for (const row of memberRows.children) {
+      const member = {};
+      for (const input of row.querySelectorAll("input, select")) {
+        if (!input.reportValidity()) return false;
+        if (input.value.trim()) member[input.name] = input.name === "name" ? input.value.trim() : Number(input.value);
+      }
+      members.push(member);
+    }
     setBusy(true);
     addBubble("user", text);
     state.messages.push({ role: "user", content: text });
@@ -195,6 +226,7 @@
       messages: state.messages,
     };
     if (el.profile.value) body.profile_id = Number(el.profile.value);
+    body.nutrition_members = members;
 
     const bubble = addBubble("bot");
     bubble.classList.add("is-typing");
@@ -301,12 +333,13 @@
 
   async function renderPlan(plan) {
     el.notes.replaceChildren();
+    el.restorePlan.hidden = state.planVersion < 2;
     if (!plan || !plan.dishes.length) {
       if (plan) {
-        // 本轮没有给出菜单（例如只回复了冲突说明），保留上一版方案，只更新说明
-        for (const n of plan.notes) el.notes.append(h("li", {}, n));
-        if (state.lastDishes.length) return;
+        renderNotes(plan.notes);
+        if (!plan.head && state.lastDishes.length) return;
       }
+      state.lastDishes = [];
       el.planTitle.textContent = "当前方案";
       el.planMeta.textContent = "尚未生成";
       el.planVersion.hidden = true;
@@ -326,11 +359,22 @@
     el.planMeta.textContent = `${plan.dishes.length} 道菜 · ${plan.head?.lead || "推荐"}`;
     el.planVersion.hidden = false;
     el.planVersion.textContent = `方案 v${state.planVersion}`;
+    el.restorePlan.hidden = state.planVersion < 2;
 
     el.dishes.replaceChildren(...plan.dishes.map((name, i) =>
       dishCard(name, i, isUpdate && !prev.has(name))));
-    for (const n of plan.notes) el.notes.append(h("li", {}, n));
+    renderNotes(plan.notes);
     state.lastDishes = plan.dishes;
+  }
+
+  function renderNotes(notes) {
+    for (const note of notes) {
+      const summary = /^(已识别条件|已满足|未满足|待确认)：(.+)$/.exec(note);
+      el.notes.append(summary
+        ? h("li", { class: ["已识别条件", "已满足"].includes(summary[1]) ? "notes__matched" : "notes__attention" },
+          h("strong", {}, summary[1]), ` · ${summary[2]}`)
+        : h("li", {}, note));
+    }
   }
 
   function dishCard(name, i, changed) {
@@ -338,7 +382,7 @@
     const no = String(i + 1).padStart(2, "0");
     const cls = "dish" + (changed ? " is-changed" : "") + (r ? "" : " dish--missing");
     const meta = r ? [
-      r.duration_min ? `约 ${r.duration_min} 分钟` : null,
+      r.duration_min ? `约 ${r.duration_min} 分钟` : "总时长待确认",
       r.meat_veg, r.temp,
       (r.cook_method || []).join("/") || null,
     ].filter(Boolean) : ["菜谱库中未找到详情"];
@@ -362,7 +406,7 @@
     el.drawerRole.textContent = [r.role, r.meat_veg, r.temp].filter(Boolean).join(" · ");
     el.drawerTitle.textContent = r.name;
     const facts = [
-      ["耗时", r.duration_min ? `${r.duration_min} 分钟` : "-"],
+      ["耗时", r.duration_min ? `${r.duration_min} 分钟` : "待确认"],
       ["烹调", (r.cook_method || []).join("、") || "-"],
       ["过敏原", (r.allergens || []).join("、") || "未标注"],
     ];
@@ -401,6 +445,7 @@
   });
   window.addEventListener("resize", () => updateChipsToggle(el.chips.children.length));
   el.resetBtn.addEventListener("click", () => { if (!state.busy) resetSession(); });
+  el.restorePlan.addEventListener("click", () => send("恢复上一版"));
   el.profile.addEventListener("change", renderProfileCard);
   el.drawerClose.addEventListener("click", () => el.drawer.close());
   el.drawer.addEventListener("click", (e) => { if (e.target === el.drawer) el.drawer.close(); });

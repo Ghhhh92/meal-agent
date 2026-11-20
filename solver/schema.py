@@ -183,6 +183,14 @@ class ProvenanceEntry(ContractModel):
     via: str
 
 
+class NutritionMember(ContractModel):
+    name: str = Field(min_length=1, max_length=24, pattern=r"^[^：:\r\n]+$")
+    profile_id: int | None = Field(default=None, strict=True, ge=1, le=50)
+    share: float = Field(default=1, gt=0, le=1000, allow_inf_nan=False)
+    max_sodium_mg: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    min_protein_g: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class ConstraintStack(ContractModel):
     """Canonical input shared by dialog, solver, and verifier modules."""
 
@@ -199,6 +207,8 @@ class ConstraintStack(ContractModel):
     plan_versions: list[PlanVersion] = Field(default_factory=list)
     conflicts: list[Conflict] = Field(default_factory=list)
     provenance: dict[str, ProvenanceEntry] = Field(default_factory=dict)
+    nutrition_members: list[NutritionMember] = Field(default_factory=list)
+    asked_meal_details: bool = False
 
 
 class Ingredient(ContractModel):
