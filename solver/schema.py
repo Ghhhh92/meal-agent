@@ -209,6 +209,7 @@ class ConstraintStack(ContractModel):
     provenance: dict[str, ProvenanceEntry] = Field(default_factory=dict)
     nutrition_members: list[NutritionMember] = Field(default_factory=list)
     asked_meal_details: bool = False
+    allergy_unconfirmed: bool = False
 
 
 class Ingredient(ContractModel):

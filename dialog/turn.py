@@ -46,6 +46,10 @@ NO_DISH_NOTE = "菜谱库里暂时没有同时满足这些条件的菜，可以�
 _ROUTED = frozenset({Intent.PARTIAL_REPLACE, Intent.PLAN_REJECT, Intent.ROLLBACK, Intent.CHECK})
 
 
+# (本轮解析结果, 当前方案菜名) -> 模型兜底追加的条件
+ConstraintInference = Callable[[constraint.ConstraintPatch, tuple[str, ...]], tuple[constraint.Found, ...]]
+
+
 @dataclass(frozen=True)
 class Backend:
     pool: CandidatePool
@@ -76,8 +80,13 @@ def advance(
     source_mode: SourceMode = "explicit",
     infer_preference: Callable[[constraint.ConstraintPatch], constraint.Found | None] | None = None,
     nutrition_members: list[NutritionMember] | None = None,
+    infer_constraints: ConstraintInference | None = None,
 ) -> TurnResult:
-    """走完一轮。stack 为 None 表示新会话；profile_id 和 source_mode 只在新建栈时用。"""
+    """走完一轮。stack 为 None 表示新会话；profile_id 和 source_mode 只在新建栈时用。
+
+    infer_constraints 给规则没听懂的分句兜底（gen/understanding），只能追加过敏、忌口或必用食材，
+    不会删掉已有的硬约束。
+    """
     if stack is None:
         stack = constraint.initial_stack(
             profile_id, session_id=session_id, trace_id=trace_id, now=now, source_mode=source_mode
@@ -93,16 +102,42 @@ def advance(
     current = stack.plan_versions[-1].slots if stack.plan_versions else []
     r = route(utterance, [s.dish_name for s in current])
     parsed = constraint.extract(utterance)
+    if stack.allergy_unconfirmed and not parsed.found and not parsed.allergy_unconfirmed:
+        clarification = constraint.extract(f"过敏原：{utterance}")
+        if clarification.found and not clarification.allergy_unconfirmed:
+            parsed = clarification
     if (infer_preference is not None and r.intent is Intent.CONSTRAINT_APPEND
             and (inferred := infer_preference(parsed))):
         parsed = replace(
             parsed, found=(*parsed.found, inferred),
             unresolved=tuple(clause for clause in parsed.unresolved if clause != inferred.clause),
         )
+    if infer_constraints is not None and r.intent is Intent.CONSTRAINT_APPEND and parsed.unresolved:
+        extra = infer_constraints(parsed, tuple(s.dish_name for s in current))
+        if extra:
+            clauses = {item.clause for item in extra}
+            parsed = replace(
+                parsed, found=(*parsed.found, *extra),
+                unresolved=tuple(clause for clause in parsed.unresolved if clause not in clauses),
+            )
     after = constraint.merge(stack, parsed, turn=turn, now=now, routed=r.intent in _ROUTED)
     after.meta.trace_id = trace_id
+    after.allergy_unconfirmed = parsed.allergy_unconfirmed or (
+        stack.allergy_unconfirmed and not any(item.path == "hard.allergens" for item in parsed.found)
+    )
     if after.nutrition_members and after.structure.people_source == "inferred_default":
         after.structure.people = len(after.nutrition_members)
+    if after.allergy_unconfirmed:
+        return TurnResult(
+            after, replace(r, intent=Intent.CLARIFY), None,
+            notes=("请列出所有需要避开的过敏食材，确认后再安排菜品。",),
+        )
+    if parsed.unknown_must_use:
+        terms = "、".join(f"「{term}」" for term in parsed.unknown_must_use)
+        return TurnResult(
+            after, replace(r, intent=Intent.CLARIFY), None,
+            notes=(f"菜谱库未识别到必用食材{terms}，请确认名称或换一种食材。",),
+        )
     clarify = (r.intent is Intent.CLARIFY and bool(utterance.strip()) and not after.asked_meal_details
                and (not after.nutrition_members or after.structure.meal_slot == "未指定"))
     if clarify:
@@ -303,10 +338,12 @@ def rebuild(
     trace_id: str,
     now: str,
     profile_id: Any = None,
+    infer_constraints: ConstraintInference | None = None,
 ) -> ConstraintStack | None:
     """会话栈丢了（过期、重启、评测脚本不传会话 ID）时，按顺序重放历史用户消息重建。
 
     utterances 只放本轮之前的用户消息；没有历史时返回 None，本轮按新会话处理。
+    infer_constraints 与 advance 相同：模型兜底识别的过敏和忌口在重放时也要保留。
     """
     stack: ConstraintStack | None = None
     for text in utterances:
@@ -319,6 +356,7 @@ def rebuild(
             now=now,
             profile_id=profile_id,
             source_mode="rebuilt_from_messages",
+            infer_constraints=infer_constraints,
         ).stack
     return stack
 
@@ -370,7 +408,8 @@ def _first_plan(stack: ConstraintStack, r: Route, backend: Backend) -> TurnResul
     if meal.slots and total_limit is not None and (
         meal.global_metrics.total_minutes is None or meal.global_metrics.total_minutes > total_limit
     ):
-        fast = _fast_candidates(scored, meal.slots, bool(view.structure.role_plan))
+        keep_roles = bool(view.structure.role_plan) or structure.meal_slot in ("午餐", "晚餐")
+        fast = _fast_candidates(scored, meal.slots, keep_roles)
         if len(fast) == len(meal.slots) and sum(item.recipe.duration_min for item in fast) <= total_limit:
             meal = compose_plan(fast, view, version=1)
     stack.conflicts = conflicts

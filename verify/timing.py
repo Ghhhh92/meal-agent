@@ -39,6 +39,12 @@ _FROZEN_INGREDIENT = re.compile(r"(?:冷冻|冷藏)(?:的|牛奶|酸奶|肉|虾|
 _NAME_MODIFIER = re.compile(r"^(?:新鲜|冷冻|速冻|去壳|去皮|带皮|有机|特级|熟|生|鲜|净)+")
 _NAME_SUFFIX = re.compile(r"(?:肉|片|块|丝|丁|段|末|碎|粒|条|圈|瓣|颗|去骨)$")
 _UNFINISHED = re.compile(r"(?:放入|倒入)[^，。；]{0,10}(?:烤箱|蒸箱|蛋糕模具)[。！]?\s*$")
+_REPEAT = re.compile(
+    r"^(?:再|继续)?重复(?:(?:这|该|此|上述|以上)(?:个)?(?:操作|设置|步骤))?\s*"
+    r"(?:\d+\s*[-—~～至]\s*)?(?P<count>\d+|[一二两三四五六七八九十])\s*(?:次|遍)"
+)
+_REPEAT_DIGITS = {digit: index for index, digit in enumerate("零一二三四五六七八九十")}
+_REPEAT_DIGITS["两"] = 2
 
 
 @dataclass(frozen=True)
@@ -75,7 +81,7 @@ def missing_main_steps(steps: tuple[str, ...], ingredients) -> bool:
 
 @lru_cache(maxsize=4096)
 def analyze_steps(steps: tuple[str, ...]) -> Timing:
-    cooking_seconds = waiting_seconds = prep_seconds = program_seconds = 0.0
+    seconds = {"cooking": 0.0, "waiting": 0.0, "prep": 0.0, "program": 0.0}
     prep_ahead = False
     missing = set()
     if any(_PRECUT.search(step) for step in steps) and not any(_CUT.search(step) for step in steps):
@@ -87,13 +93,30 @@ def analyze_steps(steps: tuple[str, ...]) -> Timing:
     if steps and _UNFINISHED.search(steps[-1]):
         missing.add("后续烹饪")
     for step in steps:
+        previous: tuple[str, float] | None = None
         for clause in _CLAUSES.split(step):
+            if not clause.strip():
+                continue
+            repeat = _REPEAT.match(clause.strip())
+            if "重复" in clause:
+                if repeat and previous is not None:
+                    stage, duration = previous
+                    count = repeat["count"]
+                    seconds[stage] += duration * (
+                        int(count) if count.isdigit() else _REPEAT_DIGITS[count]
+                    )
+                else:
+                    missing.add("重复操作")
+                previous = None
+                if repeat and not (clause := clause.strip()[repeat.end():].strip()):
+                    continue
             if _ALREADY_PREPARED.search(clause):
                 prep_ahead = True
                 missing.add("提前处理")
             if _OVERNIGHT.search(clause):
                 prep_ahead = True
                 missing.add("隔夜等待")
+                previous = None
                 continue
             times = sum(
                 float(match["value"])
@@ -105,18 +128,18 @@ def analyze_steps(steps: tuple[str, ...]) -> Timing:
                 prep_ahead = True
                 missing.add("等待")
             if _WAIT.search(actions) or _COOLING.search(actions):
-                waiting_seconds += times
-                if _WAIT_REQUIRED.search(actions) and (not times or times >= 30 * 60 or _CHINESE_LONG_WAIT.search(actions)):
+                stage = "waiting"
+                if _WAIT_REQUIRED.search(actions) and (not times or times >= 30 * 60):
                     prep_ahead = True
                 if not times:
                     missing.add("冷却" if _COOLING.search(actions) else "等待")
             else:
                 if _PROGRAM.search(clause):
-                    program_seconds += times
+                    stage = "program"
                 elif _PREP.search(clause) or "预热" in clause:
-                    prep_seconds += times
+                    stage = "prep"
                 else:
-                    cooking_seconds += times
+                    stage = "cooking"
                 if not times:
                     if _PREP.search(clause):
                         missing.add("准备")
@@ -124,15 +147,17 @@ def analyze_steps(steps: tuple[str, ...]) -> Timing:
                         missing.add("设备程序")
                     elif _UNKNOWN_COOK.search(clause):
                         missing.add("加热或预热")
-    total = cooking_seconds + waiting_seconds + prep_seconds + program_seconds
+            seconds[stage] += times
+            previous = (stage, times) if times else None
+    total = sum(seconds.values())
     # Ordinary prep can be untimed. Missing cooking, equipment and waiting stages
     # still prevent the recorded subtotal from being used as an elapsed estimate.
-    main_seconds = cooking_seconds + program_seconds
+    main_seconds = seconds["cooking"] + seconds["program"]
     unknown = (
         bool(missing - {"准备", "切配"})
         or not main_seconds
         or (len(steps) >= 5 and main_seconds < 180)
     )
-    return Timing(ceil(cooking_seconds / 60), ceil(waiting_seconds / 60),
+    return Timing(ceil(seconds["cooking"] / 60), ceil(seconds["waiting"] / 60),
                   prep_ahead, unknown, tuple(sorted(missing)),
-                  ceil(prep_seconds / 60), ceil(program_seconds / 60), total)
+                  ceil(seconds["prep"] / 60), ceil(seconds["program"] / 60), total)

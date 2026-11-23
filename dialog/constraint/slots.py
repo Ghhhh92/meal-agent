@@ -45,6 +45,8 @@ class ConstraintPatch:
     unresolved: tuple[str, ...] = ()
     # 提到的成员称呼（不论是否带条件），用来估人数。
     roles: tuple[str, ...] = ()
+    allergy_unconfirmed: bool = False
+    unknown_must_use: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -63,19 +65,30 @@ def extract(utterance: str, data: Data | None = None) -> ConstraintPatch:
     meals: list[Found] = []
     unresolved: list[str] = []
     roles: list[str] = []
+    allergy_unconfirmed = False
+    unknown_must_use: list[str] = []
     for clause in _clauses(text):
         roles += _ROLE.findall(clause)
         hits = [h for extractor in _EXTRACTORS for h in extractor(clause, data)]
         role = m.group() if (m := _ROLE.search(clause)) else None
         someone = bool(_SOMEONE.search(clause))
         for h in hits:
+            if h.path == "allergy_unconfirmed":
+                allergy_unconfirmed = True
+                continue
+            if h.path == "unknown_must_use":
+                unknown_must_use.extend(h.value)
+                continue
             item = Found(h.path, h.value, clause, h.via, role, someone)
             (meals if h.path == "structure.meal_slot" else found).append(item)
         if _leftover(clause, [h.span for h in hits]):
             unresolved.append(clause)
     if meals:
         found.append(min(meals, key=lambda f: _MEAL_RANK[f.value]))
-    return ConstraintPatch(text, tuple(found), tuple(unresolved), tuple(dict.fromkeys(roles)))
+    return ConstraintPatch(
+        text, tuple(found), tuple(unresolved), tuple(dict.fromkeys(roles)),
+        allergy_unconfirmed, tuple(dict.fromkeys(unknown_must_use)),
+    )
 
 
 _CLAUSE_SEP = re.compile(r"[，,。.！!？?；;~～\n]+")
@@ -148,34 +161,46 @@ _SOMEONE = re.compile(r"另一?个人|一个人|有人|另一位|一位|其中�
 
 # ── 硬约束：过敏、忌口、禁用标签、人群 ──
 
-_ALLERGY = re.compile(r"(?P<x>[一-鿿、]{1,12}?)过敏")
-_NOT_ALLERGIC = re.compile(r"不过敏|没有?过敏|不会过敏")
+_ALLERGY = re.compile(r"(?P<x>[^：:]*?)过敏")
+_ALLERGY_LABEL = re.compile(r"过敏(?:食材|原|的食材)\s*(?:是|为)?\s*[：:]?\s*(?P<x>.*)")
+_NOT_ALLERGIC = re.compile(r"(?:不|不会|(?:没有?|无)(?:任何)?(?:食物|饮食)?)$")
+_NO_ALLERGIES = {"无", "没有", "暂无", "无过敏"}
 # 过敏原前面的主语和口头语：「对了我」「还有我老婆对」「哦我对」。没去干净会把整串当成过敏原，
 # 过滤时匹配不上任何菜，等于过敏原丢了。
 _SUBJECT = re.compile(
-    r"^(?:对了|还有|另外|此外|而且|并且|然后|顺便说?一?下?|补充一?下|忘了说|其实|就是|那个"
+    r"^(?:对了|还有|另外|此外|而且|并且|然后|顺便说?一?下?|补充一?下|忘了说|刚想起来"
+    r"|其实|就是|那个|但是?|不过|只是|又|也"
     rf"|哦|噢|喔|啊|嗯|呃|哎|诶|我家|我们?|他们?|她们?|家里人?|{_ROLES}|的)*(?:对|吃)?"
 )
 
 
 def _allergy(clause: str, data: Data) -> list[_Hit]:
-    if _NOT_ALLERGIC.search(clause):
-        return []
-    return [
-        _Hit("hard.allergens", _known_tail(item, data), "rule:过敏抽取", m.span())
-        for m in _ALLERGY.finditer(clause)
-        for item in _split_items(_SUBJECT.sub("", m.group("x")))
-    ]
+    hits = []
+    label = _ALLERGY_LABEL.search(clause)
+    for match in _ALLERGY.finditer(clause, 0, label.start() if label else len(clause)):
+        phrase = match["x"].strip()
+        if not _NOT_ALLERGIC.search(phrase):
+            items = _SUBJECT.sub("", phrase).removesuffix("也").removesuffix("都")
+            hits.extend(_allergy_items(items, match.span(), data))
+    if label and label["x"].strip() not in _NO_ALLERGIES:
+        hits.extend(_allergy_items(label["x"], label.span(), data))
+    return hits
 
 
-def _known_tail(item: str, data: Data) -> str:
-    """词典不认识的说法，取词典认识的最长后缀（「刚想起来对虾」→「对虾」）；都不认识就原样保留。"""
-    if _known_ingredient(item, data):
-        return item
-    for start in range(1, len(item)):
-        if _known_ingredient(item[start:], data):
-            return item[start:]
-    return item
+def _allergy_items(phrase: str, span: tuple[int, int], data: Data) -> list[_Hit]:
+    items = _food_items(phrase, data)
+    known = []
+    for item in items:
+        if not _known_ingredient(item, data) and "对" in item:
+            item = item.rsplit("对", 1)[-1].strip()
+        if _known_ingredient(item, data):
+            if item not in data.allergen_alias and item not in data.allergen_expansion:
+                item = data.ingredient_alias.get(item, item)
+            known.append(item)
+    hits = [_Hit("hard.allergens", item, "rule:过敏抽取", span) for item in known]
+    if not items or len(known) < len(items):
+        hits.append(_Hit("allergy_unconfirmed", True, "rule:过敏抽取", span))
+    return hits
 
 
 # 「避开海鲜」和「不吃海鲜」是同一件事，此前只有后者能抽到，前者被整句忽略
@@ -533,14 +558,22 @@ def _inventory(clause: str, data: Data) -> list[_Hit]:
     return hits
 
 
-_MUST = re.compile(r"(?:必须(?:要)?(?:用|做|放|加|有)|一定(?:得|要)(?:用|有|放|加|做)|得有|要放)(?:上)?(?:一[道份盘])?(?P<items>[一-鿿、]{1,24})")
+_MUST = re.compile(
+    r"(?:必须(?:要)?(?:用|做|放|加|有)|一定(?:得|要)(?:用|有|放|加|做)|得有|要放)"
+    r"(?:上)?(?:一[道份盘])?(?P<items>[一-鿿、/\w \t]+)"
+)
 _INGREDIENT_REPLACEMENT = re.compile(r"^(?:含有?|带有?|放了?|用|加了?|有)(?P<items>[一-鿿、]+?)的(?:一道)?菜$")
+
+
+def _food_items(text: str, data: Data) -> list[str]:
+    text = text.strip()
+    return [text] if _known_ingredient(text, data) else _split_items(text)
 
 
 def _recognized_ingredients(text: str, data: Data) -> tuple[str, ...]:
     return tuple(
         data.ingredient_alias.get(item, item)
-        for item in _split_items(text)
+        for item in _food_items(text, data)
         if _known_ingredient(item, data)
     )
 
@@ -551,12 +584,19 @@ def replacement_ingredients(text: str) -> tuple[str, ...]:
 
 
 def _must_use(clause: str, data: Data) -> list[_Hit]:
-    return [
-        _Hit("inventory.must_use", items, "rule:必用食材", match.span())
-        for match in _MUST.finditer(clause)
-        if not re.search(r"(?:不|没|无需)$", clause[:match.start()])
-        if (items := _recognized_ingredients(match["items"].removesuffix("做菜").removesuffix("做"), data))
-    ]
+    hits = []
+    for match in _MUST.finditer(clause):
+        if re.search(r"(?:不|没|无需)$", clause[:match.start()]):
+            continue
+        phrase = match["items"].strip().removesuffix("做菜").removesuffix("做")
+        items = _food_items(phrase, data)
+        known = tuple(data.ingredient_alias.get(item, item) for item in items if _known_ingredient(item, data))
+        unknown = tuple(item for item in items if not _known_ingredient(item, data))
+        if known:
+            hits.append(_Hit("inventory.must_use", known, "rule:必用食材", match.span()))
+        if unknown:
+            hits.append(_Hit("unknown_must_use", unknown, "rule:必用食材", match.span()))
+    return hits
 
 
 # ── 功效、口感 ──
