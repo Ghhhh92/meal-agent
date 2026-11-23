@@ -180,6 +180,7 @@
     state.busy = busy;
     el.send.disabled = busy;
     el.restorePlan.disabled = busy;
+    el.profile.disabled = busy;
     el.send.textContent = busy ? "生成中" : "发送";
     el.chips.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
   }
@@ -233,6 +234,7 @@
     const t0 = performance.now();
     let ttft = null;
     let reply = "";
+    let recipeIds = [];
 
     try {
       const r = await fetch(API, {
@@ -246,7 +248,10 @@
         throw new Error(msg);
       }
       if (body.stream) {
-        for await (const delta of readSSE(r)) {
+        for await (const frame of readSSE(r)) {
+          if (Array.isArray(frame.x_agent?.recipe_ids)) recipeIds = frame.x_agent.recipe_ids;
+          const delta = frame.choices?.[0]?.delta?.content;
+          if (!delta) continue;
           if (ttft == null) ttft = performance.now() - t0; // 以首个含 content 的块计时（契约 §5.1）
           reply += delta;
           bubble.textContent = reply;
@@ -255,6 +260,7 @@
       } else {
         const d = await r.json();
         reply = d.choices?.[0]?.message?.content || "";
+        if (Array.isArray(d.x_agent?.recipe_ids)) recipeIds = d.x_agent.recipe_ids;
         ttft = performance.now() - t0;
         bubble.textContent = reply;
       }
@@ -272,7 +278,7 @@
     el.mTtft.textContent = fmtMs(ttft);
     el.mTotal.textContent = fmtMs(performance.now() - t0);
     el.mTurns.textContent = String(state.messages.filter((m) => m.role === "user").length);
-    await renderPlan(parseReply(reply));
+    await renderPlan(parseReply(reply, recipeIds));
     setBusy(false);
     return true;
   }
@@ -294,8 +300,7 @@
           const data = line.slice(5).trim();
           if (data === "[DONE]") return;
           try {
-            const content = JSON.parse(data).choices?.[0]?.delta?.content;
-            if (content) yield content;
+            yield JSON.parse(data);
           } catch { /* 忽略坏帧 */ }
         }
       }
@@ -304,30 +309,36 @@
 
   // ── 方案解析与渲染 ───────────────────────────────────────────────────────
 
-  function parseReply(text) {
+  function parseReply(text, recipeIds) {
     const plan = { head: null, dishes: [], notes: [] };
+    let readingDishes = false;
     for (const raw of text.split("\n")) {
       const line = raw.trim();
       if (!line || line === HINT_LINE) continue;
       let m;
       if (!plan.head && (m = line.match(HEAD_RE))) {
         plan.head = { lead: m[1], people: Number(m[2]), meal: m[3] };
-      } else if ((m = line.match(DISH_RE))) {
-        plan.dishes.push(m[2].trim());
+        readingDishes = true;
+      } else if (readingDishes && (m = line.match(DISH_RE)) && Number(m[1]) === plan.dishes.length + 1) {
+        plan.dishes.push({ name: m[2].trim(), id: recipeIds[plan.dishes.length] });
       } else {
+        readingDishes = false;
         plan.notes.push(line);
       }
     }
     return plan;
   }
 
-  async function fetchRecipes(names) {
-    const missing = names.filter((n) => !state.recipes.has(n));
+  async function fetchRecipes(ids) {
+    const missing = ids.filter((id) => id && !state.recipes.has(id));
     if (!missing.length) return;
-    const qs = missing.map((n) => "name=" + encodeURIComponent(n)).join("&");
+    const qs = missing.map((id) => "id=" + encodeURIComponent(id)).join("&");
     try {
       const d = await (await fetch("/web-api/recipes?" + qs)).json();
-      for (const n of missing) state.recipes.set(n, d.recipes?.[n] || null);
+      for (const id of missing) {
+        const card = d.recipes?.[id];
+        if (card?.dish_id === id) state.recipes.set(id, card);
+      }
     } catch { /* 详情拿不到也照常显示菜名 */ }
   }
 
@@ -335,10 +346,7 @@
     el.notes.replaceChildren();
     el.restorePlan.hidden = state.planVersion < 2;
     if (!plan || !plan.dishes.length) {
-      if (plan) {
-        renderNotes(plan.notes);
-        if (!plan.head && state.lastDishes.length) return;
-      }
+      if (plan) renderNotes(plan.notes);
       state.lastDishes = [];
       el.planTitle.textContent = "当前方案";
       el.planMeta.textContent = "尚未生成";
@@ -348,7 +356,8 @@
       return;
     }
 
-    await fetchRecipes(plan.dishes);
+    const keys = plan.dishes.map(({ id, name }) => id || name);
+    await fetchRecipes(plan.dishes.map(({ id }) => id));
     const prev = new Set(state.lastDishes);
     const isUpdate = state.lastDishes.length > 0;
     if (plan.head?.lead !== "当前方案还是") state.planVersion += 1;
@@ -361,10 +370,10 @@
     el.planVersion.textContent = `方案 v${state.planVersion}`;
     el.restorePlan.hidden = state.planVersion < 2;
 
-    el.dishes.replaceChildren(...plan.dishes.map((name, i) =>
-      dishCard(name, i, isUpdate && !prev.has(name))));
+    el.dishes.replaceChildren(...plan.dishes.map((dish, i) =>
+      dishCard(dish, i, isUpdate && !prev.has(keys[i]))));
     renderNotes(plan.notes);
-    state.lastDishes = plan.dishes;
+    state.lastDishes = keys;
   }
 
   function renderNotes(notes) {
@@ -377,8 +386,8 @@
     }
   }
 
-  function dishCard(name, i, changed) {
-    const r = state.recipes.get(name);
+  function dishCard({ name, id }, i, changed) {
+    const r = state.recipes.get(id);
     const no = String(i + 1).padStart(2, "0");
     const cls = "dish" + (changed ? " is-changed" : "") + (r ? "" : " dish--missing");
     const meta = r ? [
@@ -391,6 +400,7 @@
     return h(r ? "button" : "div", {
       class: cls,
       type: r ? "button" : null,
+      "data-dish-id": id,
       style: `animation-delay:${i * 60}ms`,
       onclick: r ? () => openDrawer(r) : null,
       "aria-label": r ? `查看 ${name} 的做法` : null,
@@ -446,7 +456,10 @@
   window.addEventListener("resize", () => updateChipsToggle(el.chips.children.length));
   el.resetBtn.addEventListener("click", () => { if (!state.busy) resetSession(); });
   el.restorePlan.addEventListener("click", () => send("恢复上一版"));
-  el.profile.addEventListener("change", renderProfileCard);
+  el.profile.addEventListener("change", () => {
+    resetSession();
+    renderProfileCard();
+  });
   el.drawerClose.addEventListener("click", () => el.drawer.close());
   el.drawer.addEventListener("click", (e) => { if (e.target === el.drawer) el.drawer.close(); });
 

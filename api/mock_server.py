@@ -142,7 +142,7 @@ def _produce_stream(
             try:
                 piece = next(pieces)
             except StopIteration:
-                send("done", reply.degraded)
+                send("done", reply)
                 return
             if not send("piece", str(piece)):
                 return
@@ -282,7 +282,7 @@ class MockHandler(BaseHTTPRequestHandler):
             degraded = self._send_stream(messages, session_id, trace_id, profile_id, **options)
         else:
             # 非流式收集整段；流式直接消费片段，不能在发送 SSE 前等完整回答。
-            reply, degraded = pipeline.answer_text(
+            reply, degraded, recipe_ids = pipeline.answer_text(
                 messages, session_id, trace_id, profile_id, **options
             )
             self._send_json(
@@ -300,6 +300,7 @@ class MockHandler(BaseHTTPRequestHandler):
                         }
                     ],
                     "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    "x_agent": {"degraded": degraded, "recipe_ids": recipe_ids},
                 },
                 extra_headers={"X-Session-Id": encode_session_header(session_id)},
             )
@@ -392,6 +393,7 @@ class MockHandler(BaseHTTPRequestHandler):
         buf = SentenceBuffer()
         sent_nonblank = False
         degraded = False
+        recipe_ids = ()
 
         def content(text: str) -> None:
             nonlocal sent_nonblank
@@ -430,10 +432,15 @@ class MockHandler(BaseHTTPRequestHandler):
                     degraded = True
                     content(pipeline.fallback_text())
                 else:
-                    degraded = bool(value)
+                    degraded = value.degraded
+                    recipe_ids = value.recipe_ids
                 break
 
-            tail = {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+            tail = {
+                **base,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "x_agent": {"degraded": degraded, "recipe_ids": recipe_ids},
+            }
             self._write_chunk(sse_event(tail))
             self._write_chunk(b"data: [DONE]\n\n")
             self.wfile.write(b"0\r\n\r\n")

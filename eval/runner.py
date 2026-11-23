@@ -111,18 +111,7 @@ def load_cases(which: str = "all", *, limit: int | None = None) -> list[dict[str
 
 
 def _all_cards() -> list[RecipeCard]:
-    """全量菜谱卡片。
-
-    TODO(B)：``retrieval/pool`` 目前只暴露私有的 ``_load_cards``（``api/backend.py``
-    也留了同一条 TODO）。B 交付公开函数后这里会**自动改走公开入口**，无需改本文件。
-    """
-    public = getattr(retrieval, "load_cards", None)
-    if callable(public):
-        try:
-            return list(public())
-        except Exception:  # noqa: BLE001 - 公开入口坏了就退回私有实现
-            pass
-    return list(retrieval._load_cards())
+    return list(retrieval.load_cards())
 
 
 def run_suite(

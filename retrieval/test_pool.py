@@ -22,15 +22,15 @@ def test_empty_pool_returns_empty_list(monkeypatch):
         "CARDS_PATH",
         Path("/tmp/not-exist-recipe-cards.json"),
     )
-    retrieval_pool._load_cards.cache_clear()
+    retrieval_pool.load_cards.cache_clear()
 
     assert retrieval_pool.candidates(_stack()) == []
 
-    retrieval_pool._load_cards.cache_clear()
+    retrieval_pool.load_cards.cache_clear()
 
 
 def test_normal_pool_returns_candidates():
-    retrieval_pool._load_cards.cache_clear()
+    retrieval_pool.load_cards.cache_clear()
 
     result = retrieval_pool.candidates(_stack())
 
@@ -42,7 +42,7 @@ def test_retrieval_relevance_reaches_solver_without_mutating_cached_cards(monkey
         RecipeCard(dish_id="a", name="a"),
         RecipeCard(dish_id="b", name="b", ingredients=[Ingredient(name="鸡肉", normalized="鸡肉")]),
     )
-    monkeypatch.setattr(retrieval_pool, "_load_cards", lambda: cards)
+    monkeypatch.setattr(retrieval_pool, "load_cards", lambda: cards)
     stack = _stack()
     stack.inventory.must_use = ["鸡肉"]
     result = retrieval_pool.candidates(stack)

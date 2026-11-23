@@ -11,13 +11,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CARDS_PATH = PROJECT_ROOT / "data/processed/recipe_cards.json"
 
 
-@lru_cache(maxsize=1)
-def _load_cards() -> tuple[RecipeCard, ...]:
+@lru_cache(maxsize=4)
+def load_cards(path: Path | None = None) -> tuple[RecipeCard, ...]:
     """加载 B 生成的 RecipeCard；文件不存在或为空时返回空池。"""
-    if not CARDS_PATH.exists():
+    path = path if path is not None else CARDS_PATH
+    if not path.exists():
         return ()
 
-    raw = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list):
         return ()
 
@@ -77,7 +78,7 @@ def _score(card: RecipeCard, stack: ConstraintStack) -> float:
 def candidates(stack: ConstraintStack) -> list[RecipeCard]:
     """返回按相关度排序的候选卡片流；空池时返回 []。"""
     cards = [
-        card.model_copy(update={"retrieval_score": _score(card, stack)}) for card in _load_cards()
+        card.model_copy(update={"retrieval_score": _score(card, stack)}) for card in load_cards()
     ]
     if not cards:
         return []

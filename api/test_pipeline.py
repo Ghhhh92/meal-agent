@@ -43,10 +43,79 @@ def _user(history, text):
     return history
 
 
-def test_without_backend_keeps_skeleton(monkeypatch):
+def test_without_backend_does_not_suggest_dishes(monkeypatch):
     monkeypatch.setattr(pipeline, "BACKEND", None)
-    text = "".join(pipeline.answer([{"role": "user", "content": "晚饭"}], "s").pieces)
-    assert text.startswith("【骨架响应】")
+    messages = [{"role": "user", "content": "我对鸡蛋过敏，安排晚饭"}]
+    text, degraded, recipe_ids = pipeline.answer_text(messages, "s", "trace")
+    assert degraded and not recipe_ids and extract_dish_names(text) == []
+    assert "暂时无法校验" in text and "咸肉蒸蛋" not in text
+
+
+@pytest.mark.parametrize(
+    ("declaration", "food"),
+    [("过敏原是虾", "虾"), ("过敏食材：鸡蛋", "鸡蛋"), ("我对虾过敏", "虾")],
+)
+@pytest.mark.parametrize("stateless", [False, True])
+def test_allergy_word_orders_preserve_conflict(live, declaration, food, stateless):
+    history = _user([], f"两个人吃晚饭，{declaration}")
+    _say(history)
+    if stateless:
+        live()
+    text, _ = _say(_user(history, f"必须用{food}"))
+    assert f"「{food}」在过敏或忌口清单里" in text
+    assert "已满足：必须用" not in text
+
+
+def test_unidentified_allergy_blocks_new_and_existing_menus_until_confirmed(live):
+    history = _user([], "两个人吃晚饭")
+    assert extract_dish_names(_say(history)[0])
+    for utterance in ("我对鸡蛋和某种酱过敏", "恢复上一版", "必须用虾"):
+        text, intent = _say(_user(history, utterance))
+        assert intent == "clarify"
+        assert "请列出所有需要避开的过敏食材" in text
+        assert not extract_dish_names(text)
+    live()
+    text, _ = _say(_user(history, "鱼"))
+    assert extract_dish_names(text)
+    allergens = pipeline._store.get("s-1")["stack"]["hard"]["allergens"]
+    assert {"鱼", "鸡蛋"} <= set(allergens)
+
+
+@pytest.mark.parametrize(("required", "terms"), [("梅干菜", {"梅干菜"}), ("鸡精和梅干菜", {"鸡精", "梅干菜"})])
+def test_catalog_ingredients_are_enforced(live, monkeypatch, required, terms):
+    monkeypatch.setattr(pipeline, "BACKEND", recipe_backend.build())
+    reply = pipeline.answer(_user([], f"必须用{required}"), "must")
+    text = "".join(reply.pieces)
+    actual = {
+        item.normalized for recipe_id in reply.recipe_ids
+        for item in recipe_backend.lookup(recipe_id).ingredients
+    }
+    assert terms <= actual
+    assert all(f"必须用{term}" in text for term in terms)
+
+
+def test_mixed_required_ingredients_ask_about_each_unknown(live):
+    text, intent = _say(_user([], "必须用鸡精和月亮果冻以及星尘酱"))
+    assert intent == "clarify" and not extract_dish_names(text)
+    assert "「月亮果冻」、「星尘酱」" in text
+    assert pipeline._store.get("s-1")["stack"]["inventory"]["must_use"] == ["鸡精"]
+
+
+def test_redo_changes_recipe_ids_and_preserves_allergy_and_structure(live, monkeypatch):
+    from collections import Counter
+
+    from verify import violations_for_card
+
+    monkeypatch.setattr(pipeline, "BACKEND", recipe_backend.build())
+    history = _user([], "两个人吃晚饭，三菜一汤，过敏原是虾")
+    first = pipeline.answer(history, "redo")
+    second = pipeline.answer(_user(history, "这桌我不喜欢，整桌重做"), "redo")
+    assert second.intent == "plan_reject"
+    assert set(first.recipe_ids).isdisjoint(second.recipe_ids)
+    cards = [recipe_backend.lookup(id_) for id_ in second.recipe_ids]
+    assert Counter(card.role for card in cards) == {"热菜": 3, "汤羹": 1}
+    hard = pipeline._load(pipeline._store, "redo", [message["content"] for message in history]).hard
+    assert "虾" in hard.allergens and all(not violations_for_card(card, hard) for card in cards)
 
 
 def test_vague_meal_asks_once_and_keeps_later_allergy(live):

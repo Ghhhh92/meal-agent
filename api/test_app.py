@@ -43,6 +43,48 @@ def test_healthz(monkeypatch):
         assert r.json()["status"] == "ok" and r.json()["ready"] is True
 
 
+def test_unavailable_backend_reports_degraded_without_dishes(monkeypatch):
+    monkeypatch.setattr(pipeline, "BACKEND", None)
+    health = client.get("/healthz").json()
+    assert health["ready"] is False and health["source"] == "safe_fallback"
+
+    body = {"messages": [{"role": "user", "content": "我对鸡蛋过敏"}]}
+    data = client.post("/v1/chat/completions", json=body).json()
+    text = data["choices"][0]["message"]["content"]
+    assert data["x_agent"]["degraded"] is True and data["x_agent"]["recipe_ids"] == []
+    assert "咸肉蒸蛋" not in text
+
+    _, lines = _stream({**body, "stream": True})
+    chunks = _data_chunks(lines)
+    assert _content(chunks) == text
+    assert chunks[-1]["x_agent"] == {"degraded": True, "recipe_ids": []}
+    assert lines[-1] == "data: [DONE]"
+
+
+def test_transports_return_the_actual_recipe_ids(monkeypatch, tmp_path):
+    from api import backend
+    from dialog.session import SessionStore
+    from web.serve import recipe_index
+
+    monkeypatch.setattr(pipeline, "BACKEND", backend.build())
+    monkeypatch.setattr(pipeline, "_model", None)
+    store = SessionStore(db_path=tmp_path / "ids.db")
+    monkeypatch.setattr(pipeline, "_store", store)
+    try:
+        body = {"messages": [{"role": "user", "content": "两个人吃晚饭，必须用三花淡奶"}]}
+        data = client.post("/v1/chat/completions", json=body).json()
+        _, lines = _stream({**body, "stream": True})
+        recipe_ids = data["x_agent"]["recipe_ids"]
+        assert _data_chunks(lines)[-1]["x_agent"]["recipe_ids"] == recipe_ids
+        assert "r0251" in recipe_ids and "r0076" not in recipe_ids
+        cards = recipe_index()
+        assert cards["r0251"]["name"] == cards["r0076"]["name"] == "马拉糕"
+        assert "三花淡奶" in {item["name"] for item in cards["r0251"]["ingredients"]}
+        assert "三花淡奶" not in {item["name"] for item in cards["r0076"]["ingredients"]}
+    finally:
+        store.close()
+
+
 def test_models():
     assert client.get("/v1/models").json()["data"][0]["id"] == "meal-agent"
 

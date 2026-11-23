@@ -93,6 +93,10 @@ def advance(
     current = stack.plan_versions[-1].slots if stack.plan_versions else []
     r = route(utterance, [s.dish_name for s in current])
     parsed = constraint.extract(utterance)
+    if stack.allergy_unconfirmed and not parsed.found and not parsed.allergy_unconfirmed:
+        clarification = constraint.extract(f"过敏原：{utterance}")
+        if clarification.found and not clarification.allergy_unconfirmed:
+            parsed = clarification
     if (infer_preference is not None and r.intent is Intent.CONSTRAINT_APPEND
             and (inferred := infer_preference(parsed))):
         parsed = replace(
@@ -101,8 +105,22 @@ def advance(
         )
     after = constraint.merge(stack, parsed, turn=turn, now=now, routed=r.intent in _ROUTED)
     after.meta.trace_id = trace_id
+    after.allergy_unconfirmed = parsed.allergy_unconfirmed or (
+        stack.allergy_unconfirmed and not any(item.path == "hard.allergens" for item in parsed.found)
+    )
     if after.nutrition_members and after.structure.people_source == "inferred_default":
         after.structure.people = len(after.nutrition_members)
+    if after.allergy_unconfirmed:
+        return TurnResult(
+            after, replace(r, intent=Intent.CLARIFY), None,
+            notes=("请列出所有需要避开的过敏食材，确认后再安排菜品。",),
+        )
+    if parsed.unknown_must_use:
+        terms = "、".join(f"「{term}」" for term in parsed.unknown_must_use)
+        return TurnResult(
+            after, replace(r, intent=Intent.CLARIFY), None,
+            notes=(f"菜谱库未识别到必用食材{terms}，请确认名称或换一种食材。",),
+        )
     clarify = (r.intent is Intent.CLARIFY and bool(utterance.strip()) and not after.asked_meal_details
                and (not after.nutrition_members or after.structure.meal_slot == "未指定"))
     if clarify:
@@ -370,7 +388,8 @@ def _first_plan(stack: ConstraintStack, r: Route, backend: Backend) -> TurnResul
     if meal.slots and total_limit is not None and (
         meal.global_metrics.total_minutes is None or meal.global_metrics.total_minutes > total_limit
     ):
-        fast = _fast_candidates(scored, meal.slots, bool(view.structure.role_plan))
+        keep_roles = bool(view.structure.role_plan) or structure.meal_slot in ("午餐", "晚餐")
+        fast = _fast_candidates(scored, meal.slots, keep_roles)
         if len(fast) == len(meal.slots) and sum(item.recipe.duration_min for item in fast) <= total_limit:
             meal = compose_plan(fast, view, version=1)
     stack.conflicts = conflicts

@@ -49,8 +49,8 @@ BROWSER_CASES = {
         "那就一定要做一道虾，其他条件保留。能不能做？请说明原因",
     ],
     "browser_time": [
-        "两个人吃晚饭，所有菜总共十分钟内做好，没有提前备料",
-        "我现在开始做，不能腌制过夜。请给出这三道菜十分钟内做完的时间安排",
+        "两个人吃晚饭，十分钟内做好，没有提前备料",
+        "请给出这三道菜十分钟内做完的时间安排",
     ],
     "browser_rollback": ["两个人吃晚饭，只要两道菜", "把第一道换掉，第二道不要变", "恢复上一版"],
 }
@@ -134,7 +134,12 @@ def assess(case_id, rows):
     if case_id == "browser_conflict":
         return assess("conflict", rows) and assess("avoid", rows)
     if case_id == "browser_time":
-        return assess("time", rows) and "依次预留" in last["text"]
+        return (
+            len(cards) == 3
+            and all(card["role"] in {"热菜", "凉菜", "汤羹", "主食"} for card in cards)
+            and assess("time", rows)
+            and "依次预留" in last["text"]
+        )
     if case_id == "browser_rollback":
         return assess("rollback", rows) and assess("replace", rows[:2])
     if case_id == "count":
@@ -183,6 +188,21 @@ def assess(case_id, rows):
     raise ValueError(f"未知验收用例 {case_id}")
 
 
+def _http_recipe_ids(result, stream):
+    if stream:
+        payload = next(
+            (line[6:] for line in reversed(result["sse"]) if line.startswith("data: {")),
+            "{}",
+        )
+    else:
+        payload = result["body"] or "{}"
+    try:
+        ids = json.loads(payload).get("x_agent", {}).get("recipe_ids")
+    except (AttributeError, ValueError):
+        return None
+    return ids if isinstance(ids, list) else None
+
+
 def http_rows(case_id, messages, url, stream, cards_by_name):
     history = []
     rows = []
@@ -203,10 +223,14 @@ def http_rows(case_id, messages, url, stream, cards_by_name):
         result = post_chat(url, None, stream=stream, raw_body=body)
         text = result["text"] or ""
         names = extract_dish_names(text)
+        ids = _http_recipe_ids(result, stream)
         slots = []
-        for name in names:
+        for index, name in enumerate(names):
             candidates = cards_by_name.get(name, ())
-            card = candidates[0] if len(candidates) == 1 else None
+            if ids is None:
+                card = candidates[0] if len(candidates) == 1 else None
+            else:
+                card = next((candidate for candidate in candidates if candidate.dish_id == ids[index]), None) if index < len(ids) else None
             slots.append(
                 {
                     "recipe_id": card.dish_id if card else None,
@@ -222,10 +246,12 @@ def http_rows(case_id, messages, url, stream, cards_by_name):
                 "user": user,
                 "text": text,
                 "slots": slots,
+                "has_recipe_ids": ids is not None,
                 "elapsed": result["elapsed"],
                 "ttft": result["ttft"],
                 "crashed": result["status"] != 200
                 or not text
+                or (ids is not None and len(ids) != len(names))
                 or bool(result["error"])
                 or (stream and "data: [DONE]" not in result["sse"]),
             }
@@ -235,8 +261,9 @@ def http_rows(case_id, messages, url, stream, cards_by_name):
 
 
 def assess_http(case_id, rows, cards_by_name):
-    # The public API returns display names. For a shared name, require every
-    # plausible catalog match to satisfy the ingredient, role, and time checks.
+    if all(row["has_recipe_ids"] for row in rows):
+        return all(slot["card"] is not None for row in rows for slot in row["slots"]) and assess(case_id, rows)
+    # Older deployments only return display names. Check every plausible catalog match.
     names = tuple(dict.fromkeys(slot["name"] for row in rows for slot in row["slots"]))
     options = [cards_by_name.get(name, ()) for name in names]
     combinations = prod(len(cards) for cards in options)

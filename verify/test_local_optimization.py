@@ -27,6 +27,13 @@ def test_partial_timing_does_not_hide_program_and_cooling():
     assert cards["r0062"]["duration_min"] is None  # 韭菜香干只剩加入韭菜的末段
 
 
+def test_ambiguous_repetition_cannot_be_counted_as_one_cycle():
+    card = _catalog()["r1439"]
+    result = analyze_steps(tuple(card["steps"]))
+    assert result.duration_min is card["duration_min"] is None
+    assert "重复操作" in result.missing_stages
+
+
 @pytest.mark.parametrize(
     ("steps", "expected", "advance"),
     [
@@ -43,6 +50,8 @@ def test_partial_timing_does_not_hide_program_and_cooling():
         (("把面团醒10分钟",), None, False),
         (("设置：2分钟/140℃爆香", "设置：5分/140℃烧煮"), 7, False),
         (("打发3分钟，将蛋糕糊倒入蛋糕模具。",), None, False),
+        (("设置：30秒/8档研磨，重复上述设置5次。",), 3, False),
+        (("蒸2分钟，再重复两遍。",), 6, False),
     ],
 )
 def test_timing_uses_independently_annotated_stages(steps, expected, advance):

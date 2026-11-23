@@ -23,7 +23,7 @@ def mock_address(monkeypatch):
     monkeypatch.setattr(
         mock_server.pipeline,
         "answer_text",
-        lambda messages, sid, trace, profile_id=None: (sid, False),
+        lambda messages, sid, trace, profile_id=None: (sid, False, ()),
     )
     monkeypatch.setattr(
         pipeline,
