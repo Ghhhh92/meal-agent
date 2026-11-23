@@ -901,3 +901,51 @@ def test_reflow_case20_four_turns():
     assert fourth.notes == ()
     assert [v.version for v in fourth.stack.plan_versions] == [1, 2, 3]
     assert fourth.stack.conflicts[0].kind == "hard_soft"
+
+
+# ── 忌口/素食/菜数 三处修补（2026-11-23）────────────────────────────────
+#
+# 线上实测：「不吃蒜」仍出蚝油生菜（配料蒜蓉）、「不要葱蒜」完全不过滤、
+# 「我吃素」出荤菜、「把第二道菜换成…」把菜数改成 2 并出现「未满足：2道菜」。
+
+
+def test_conjoined_forbidden_items_are_split():
+    """「不要葱蒜」是两样东西，不是一种叫「葱蒜」的食材。"""
+    found = constraint.extract("两个人的晚饭，三菜一汤，不要葱蒜").found
+    values = {f.value for f in found if f.path == "hard.forbidden_ingredients"}
+    assert {"葱", "蒜"} <= values
+
+
+@pytest.mark.parametrize("message", ["不要葱姜蒜", "不吃葱蒜"])
+def test_three_item_compounds_are_split(message):
+    found = constraint.extract(message).found
+    values = {f.value for f in found if f.path == "hard.forbidden_ingredients"}
+    assert {"葱", "蒜"} <= values
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["把第二道菜换成清淡一点的", "把第2道菜换掉，其他不变", "第二道菜我不喜欢，换一个"],
+)
+def test_ordinal_dish_reference_is_not_a_dish_count(message):
+    """「第二道菜」是指代，不是「一共 2 道菜」。"""
+    found = constraint.extract(message).found
+    assert all(f.path != "structure.dish_count" for f in found)
+
+
+def test_plain_dish_count_still_works():
+    found = constraint.extract("两个人晚饭，四道菜").found
+    assert any(getattr(f, "path", None) == "structure.role_plan" or f.path == "structure.dish_count" for f in found)
+
+
+def test_eat_su_maps_to_vegetarian_not_vegan():
+    """「吃素」通常是蛋奶素，不能直接并入纯素。"""
+    found = constraint.extract("我吃素，两个人晚饭三菜一汤").found
+    tags = {f.value for f in found if f.path == "hard.forbidden_tags"}
+    assert tags == {"vegetarian"}
+
+
+def test_chunsu_still_maps_to_vegan():
+    found = constraint.extract("纯素，两个人晚饭三菜一汤").found
+    tags = {f.value for f in found if f.path == "hard.forbidden_tags"}
+    assert tags == {"vegan"}
