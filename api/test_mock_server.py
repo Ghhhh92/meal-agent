@@ -57,9 +57,18 @@ def live_mock(monkeypatch, tmp_path):
     store.close()
 
 
+GROUNDED_NOTE = "蒜蓉西兰花清爽，番茄蛋汤暖胃，一菜一汤很家常。"
+
+
 @pytest.mark.parametrize(
     ("status", "choice", "timeout"),
-    [(200, "roles", False), (429, "", False), (200, "1. 未验证菜品", False), (200, "roles", True)],
+    [
+        (200, GROUNDED_NOTE, False),
+        (429, "", False),
+        (200, "1. 未验证菜品", False),
+        (200, "蒜蓉西兰花配红烧肉，荤素都有。", False),
+        (200, GROUNDED_NOTE, True),
+    ],
 )
 def test_model_explanation_follows_the_rule_menu(live_mock, monkeypatch, status, choice, timeout):
     requests = Queue()
@@ -122,10 +131,10 @@ def test_model_explanation_follows_the_rule_menu(live_mock, monkeypatch, status,
             else:
                 pytest.fail("流式回复没有正常结束")
             text = "".join(contents)
-            assert "清蒸鲈鱼" not in text and "未验证菜品" not in text
+            assert "清蒸鲈鱼" not in text and "未验证菜品" not in text and "红烧肉" not in text
             assert pipeline.CORRECTION_HINT in text
-            success = status == 200 and choice == "roles" and not timeout
-            assert ("搭配说明：这份方案包括" in text) == success
+            success = status == 200 and choice == GROUNDED_NOTE and not timeout
+            assert (f"搭配说明：{GROUNDED_NOTE}" in text) == success
         finally:
             release.set()
             connection.close()

@@ -46,6 +46,10 @@ NO_DISH_NOTE = "菜谱库里暂时没有同时满足这些条件的菜，可以�
 _ROUTED = frozenset({Intent.PARTIAL_REPLACE, Intent.PLAN_REJECT, Intent.ROLLBACK, Intent.CHECK})
 
 
+# (本轮解析结果, 当前方案菜名) -> 模型兜底追加的条件
+ConstraintInference = Callable[[constraint.ConstraintPatch, tuple[str, ...]], tuple[constraint.Found, ...]]
+
+
 @dataclass(frozen=True)
 class Backend:
     pool: CandidatePool
@@ -76,8 +80,13 @@ def advance(
     source_mode: SourceMode = "explicit",
     infer_preference: Callable[[constraint.ConstraintPatch], constraint.Found | None] | None = None,
     nutrition_members: list[NutritionMember] | None = None,
+    infer_constraints: ConstraintInference | None = None,
 ) -> TurnResult:
-    """走完一轮。stack 为 None 表示新会话；profile_id 和 source_mode 只在新建栈时用。"""
+    """走完一轮。stack 为 None 表示新会话；profile_id 和 source_mode 只在新建栈时用。
+
+    infer_constraints 给规则没听懂的分句兜底（gen/understanding），只能追加过敏、忌口或必用食材，
+    不会删掉已有的硬约束。
+    """
     if stack is None:
         stack = constraint.initial_stack(
             profile_id, session_id=session_id, trace_id=trace_id, now=now, source_mode=source_mode
@@ -103,6 +112,14 @@ def advance(
             parsed, found=(*parsed.found, inferred),
             unresolved=tuple(clause for clause in parsed.unresolved if clause != inferred.clause),
         )
+    if infer_constraints is not None and r.intent is Intent.CONSTRAINT_APPEND and parsed.unresolved:
+        extra = infer_constraints(parsed, tuple(s.dish_name for s in current))
+        if extra:
+            clauses = {item.clause for item in extra}
+            parsed = replace(
+                parsed, found=(*parsed.found, *extra),
+                unresolved=tuple(clause for clause in parsed.unresolved if clause not in clauses),
+            )
     after = constraint.merge(stack, parsed, turn=turn, now=now, routed=r.intent in _ROUTED)
     after.meta.trace_id = trace_id
     after.allergy_unconfirmed = parsed.allergy_unconfirmed or (
@@ -321,10 +338,12 @@ def rebuild(
     trace_id: str,
     now: str,
     profile_id: Any = None,
+    infer_constraints: ConstraintInference | None = None,
 ) -> ConstraintStack | None:
     """会话栈丢了（过期、重启、评测脚本不传会话 ID）时，按顺序重放历史用户消息重建。
 
     utterances 只放本轮之前的用户消息；没有历史时返回 None，本轮按新会话处理。
+    infer_constraints 与 advance 相同：模型兜底识别的过敏和忌口在重放时也要保留。
     """
     stack: ConstraintStack | None = None
     for text in utterances:
@@ -337,6 +356,7 @@ def rebuild(
             now=now,
             profile_id=profile_id,
             source_mode="rebuilt_from_messages",
+            infer_constraints=infer_constraints,
         ).stack
     return stack
 

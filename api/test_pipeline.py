@@ -3,6 +3,8 @@
 后端用 dialog/test_turn 里的假检索 + 假过滤，真实实现由 B / E 提供。
 """
 
+import json
+
 import pytest
 
 from api import backend as recipe_backend
@@ -128,10 +130,16 @@ def test_vague_meal_asks_once_and_keeps_later_allergy(live):
     assert "清蒸鲈鱼" not in again and "这顿几个人吃？" not in again
 
 
+def _note(messages):
+    """Fake model reply for the pairing note: a sentence about the first dish it was given."""
+    dishes = json.loads(messages[1]["content"]).get("菜品") or [{}]
+    return f"{dishes[0].get('菜名', '')}做法家常，适合今晚一起吃。"
+
+
 def test_catalog_mode_drops_supplements_even_when_restoring(live, monkeypatch):
     class Model:
-        def complete(self, messages, *, timeout=None):
-            return "count" if "补位菜" not in messages[0]["content"] else "1"
+        def complete(self, messages, *, timeout=None, max_tokens=None):
+            return _note(messages) if "补位菜" not in messages[0]["content"] else "1"
 
     assert recipe_backend.install()
     monkeypatch.delenv("MEAL_AGENT_RECIPE_MODE", raising=False)
@@ -152,14 +160,14 @@ def test_local_model_maps_soft_preferences_and_fills_reviewed_library_gaps(live,
     observed = []
 
     class Model:
-        def complete(self, messages, *, timeout=None):
+        def complete(self, messages, *, timeout=None, max_tokens=None):
             system = messages[0]["content"]
             observed.append((system, messages[1]["content"], timeout))
             if "映射" in system:
                 return "light"
             if "补位菜" in system:
                 return "2"
-            return "count"
+            return _note(messages)
 
     assert recipe_backend.install()
     monkeypatch.setattr(pipeline, "_model", Model())
@@ -289,3 +297,41 @@ def test_cache_without_history_fingerprint_is_rebuilt(live):
     pipeline._store.save("s-1", state)
     assert "清蒸鲈鱼" not in _say(_user(h, "换一道"))[0]
     assert "鱼" in pipeline._store.get("s-1")["stack"]["hard"]["allergens"]
+
+
+@pytest.mark.parametrize("stateless", [False, True])
+def test_model_recovers_allergy_the_rules_missed_and_keeps_it_after_rebuild(live, monkeypatch, stateless):
+    from gen import understanding
+
+    understanding._classify.cache_clear()
+    calls = []
+
+    class Model:
+        def complete(self, messages, *, timeout=None, max_tokens=None):
+            if "食材的态度" in messages[0]["content"]:
+                calls.append(json.loads(messages[1]["content"]))
+                return '{"花生": "allergy"}'
+            return None
+
+    class Offline:
+        def complete(self, messages, *, timeout=None, max_tokens=None):
+            return None
+
+    # Baseline: without the model the rules drop the clause and the peanut dish is served.
+    monkeypatch.setattr(pipeline, "_model", Offline())
+    baseline, _ = _say(_user([], "两个人吃晚饭，七个菜，我家孩子碰不得花生"), "baseline")
+    assert "花生炖猪蹄" in baseline
+
+    monkeypatch.setattr(pipeline, "_model", Model())
+    history = _user([], "两个人吃晚饭，七个菜，我家孩子碰不得花生")
+    text, _ = _say(history)
+    assert "花生炖猪蹄" not in text
+    assert "花生" in pipeline._store.get("s-1")["stack"]["hard"]["allergens"]
+    if stateless:
+        live()
+    text, _ = _say(_user(history, "再加一个菜"))
+    assert "花生炖猪蹄" not in text
+    assert "花生" in pipeline._store.get("s-1")["stack"]["hard"]["allergens"]
+    # Replaying history reuses the cached answer instead of asking the model again.
+    assert len(calls) == 1
+    understanding._classify.cache_clear()
