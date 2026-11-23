@@ -143,3 +143,39 @@ def test_onion_is_not_scallion():
     cards = [make_card("r-onion", "洋葱炒蛋", (("洋葱", "洋葱"), ("鸡蛋", "鸡蛋")))]
     kept = filter_candidates(cards, make_hard(forbidden_ingredients=("葱",)))
     assert [card.name for card in kept] == ["洋葱炒蛋"]
+
+
+# ── 肉类部位归一（2026-11-23，P0-9）──────────────────────────────────────
+#
+# 「不吃牛肉」仍返回「牛筋彩椒串（熟牛蹄筋）」：卡片写的是部位，
+# 用户说的是肉，allergen_alias 里没有这层映射。
+
+
+@pytest.mark.parametrize(
+    ("forbidden", "ingredient"),
+    [
+        ("牛肉", "熟牛蹄筋"),
+        ("牛肉", "牛腩"),
+        ("牛肉", "肥牛卷"),
+        ("猪肉", "猪蹄筋"),
+        ("猪肉", "五花肉"),
+        ("鸡肉", "鸡翅中"),
+        ("鸭肉", "鸭腿肉"),
+        ("羊肉", "羊排段"),
+    ],
+)
+def test_meat_parts_are_normalized_to_animal(forbidden, ingredient):
+    cards = [
+        make_card("r-bad", "含肉菜", ((ingredient, ingredient), ("生菜", "生菜"))),
+        make_card("r-ok", "素菜", (("生菜", "生菜"),)),
+    ]
+    kept = filter_candidates(cards, make_hard(forbidden_ingredients=(forbidden,)))
+    assert [card.name for card in kept] == ["素菜"]
+
+
+@pytest.mark.parametrize("ingredient", ["牛油果", "鸡头米", "水牛芝士", "牛肝菌"])
+def test_plant_lookalikes_are_not_meat(ingredient):
+    """带动物字但其实是植物/乳制品，不能因为「不吃牛肉」被误伤。"""
+    cards = [make_card("r-plant", "素菜", ((ingredient, ingredient),))]
+    kept = filter_candidates(cards, make_hard(forbidden_ingredients=("牛肉", "鸡肉")))
+    assert [card.name for card in kept] == ["素菜"]

@@ -949,3 +949,9 @@ def test_chunsu_still_maps_to_vegan():
     found = constraint.extract("纯素，两个人晚饭三菜一汤").found
     tags = {f.value for f in found if f.path == "hard.forbidden_tags"}
     assert tags == {"vegan"}
+
+
+def test_meat_part_words_are_in_dictionary():
+    """牛筋/牛蹄筋 这类部位词要进词典：规则和模型兜底都只认词典里有的食材。"""
+    found = constraint.extract("我不吃牛筋").found
+    assert any(f.path == "hard.forbidden_ingredients" and f.value == "牛筋" for f in found)
