@@ -40,7 +40,7 @@ def _slot(recipe_id, name="测试菜"):
 
 def _seafood_card():
     hard = _stack(["海鲜"]).hard
-    return next(c for c in retrieval._load_cards() if violations_for_card(c, hard))
+    return next(c for c in retrieval.load_cards() if violations_for_card(c, hard))
 
 
 def test_candidates_drop_allergen_dishes_and_keep_the_rest():

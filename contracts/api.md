@@ -215,7 +215,7 @@ data: [DONE]
 1. **首块只给 `role`**，不带 `content`。
 2. **按句切块**（决策 #3）：遇到 `。！？；\n` 等句末标点就发送一块；一句超过 40 字时强制切出。这样块数少，「流式最后一段」到得更早。
 3. **心跳**：生成前的处理（检索、组菜）超过 1.5s 仍未出第一句时，发 SSE 注释行 `: keep-alive`，防止网关断连。
-4. **结束**：最后一块 `delta` 为空、`finish_reason: "stop"`，然后发 `data: [DONE]`。
+4. **结束**：最后一块 `delta` 为空、`finish_reason: "stop"`，并附带 `x_agent.degraded` 和 `x_agent.recipe_ids`。随后发 `data: [DONE]`。
 5. 必带响应头：`Cache-Control: no-cache`、`X-Accel-Buffering: no`（防止反代把流式缓冲成一次性输出）、`X-Session-Id`。
 
 > **⚠️ 首 token 计时口径（D 与 A 必须用同一套，否则数字没法对）**
@@ -255,6 +255,7 @@ data: [DONE]
 - **`x_agent` 是扩展字段**，供调试和 E 的评测使用，客户端会忽略未知字段，不破坏兼容性。W1 可以只填 `session_id` / `session_source` / `degraded` / `trace_id`，其余 W2 补齐。
   - `session_source` 取值：`body.session_id` / `header.X-Session-Id` / `body.user` / `rebuilt`
   - `degraded`：本次是否走了降级（见 §6）
+  - `recipe_ids`：按正文菜单顺序排列的菜谱 ID，可用于详情查询。当前未给出菜单时返回空数组。
 
 ---
 

@@ -9,10 +9,11 @@ answer() 的签名和 Reply 的结构不变，后端怎么换，api/app.py 都�
     → 判意图、合并条件、出方案或最小修改 → 存回会话存储 → 拼成回答
 
 候选菜来自 B 的检索和 E 的硬约束过滤，由 api/backend.install() 在服务启动时装进 BACKEND。
-没装（BACKEND 为 None）时 answer() 返回骨架响应，只用来验证接口形状。
+没装（BACKEND 为 None）时 answer() 返回安全校验不可用的提示，并标记降级。
 
-answer() 先返回规则回复的片段。启用模型时，再请求搭配说明。
-API 层负责把片段攒成句子再发出去。
+启用模型时，模型只在两头出现：规则没听懂的分句由 gen/understanding 兜底识别过敏、忌口和必用食材
+（只能追加，不能删除）；规则菜单发出后，再由 gen/explanation 写一段核对过的搭配说明。
+中间的过滤、组菜和核验始终由规则完成。API 层负责把片段攒成句子再发出去。
 """
 
 import hashlib
@@ -31,21 +32,17 @@ from pydantic import TypeAdapter, ValidationError
 from api.session import message_text
 from dialog import turn
 from dialog.session import SessionStore
-from gen import explanation, preference, supplement
+from gen import explanation, preference, supplement, understanding
 from gen.adapters.chat_completions import ChatCompletions
 from solver.schema import ConstraintStack, NutritionMember, PlanVersion
 from verify.intake import intake_notes
 
 log = logging.getLogger(__name__)
 
-# 以下菜名均已核对，确实存在于 data/raw/recipes_sample_2000.csv。
-# 占位方案里不能出现库里没有的菜，否则 E 的存在性校验会判成幻觉。
-PLACEHOLDER_DISHES = ("咸肉蒸蛋", "蒸菜卷", "红糖姜枣茶")
-
 # 每次吐出的字数，用来模拟大模型逐段输出，让切句逻辑真正跑起来。
 PLACEHOLDER_PIECE_CHARS = 4
 
-# 检索 + 硬约束过滤的真实实现，启动时由 api/backend.install() 设置。为 None 时走骨架响应。
+# 检索 + 硬约束过滤的真实实现，启动时由 api/backend.install() 设置。
 BACKEND: turn.Backend | None = None
 
 CORRECTION_HINT = "想调整口味、人数、忌口，或者换掉哪道菜，直接告诉我。"
@@ -53,6 +50,7 @@ CORRECTION_HINT = "想调整口味、人数、忌口，或者换掉哪道菜，�
 _store: SessionStore | None = None
 _model: ChatCompletions | None = None
 _member_adapter = TypeAdapter(list[NutritionMember])
+_STACK_REVISION = 2
 
 
 def nutrition_options(body: dict) -> dict:
@@ -89,7 +87,7 @@ def runtime_status() -> dict[str, Any]:
     ready = BACKEND is not None
     return {
         "ready": ready,
-        "source": ("rule+llm" if _model is not None else "rule") if ready else "skeleton",
+        "source": ("rule+llm" if _model is not None else "rule") if ready else "safe_fallback",
         "llm_configured": _model is not None,
         "recipe_mode": recipe_mode(),
     }
@@ -132,6 +130,7 @@ class Reply:
     pieces: Iterator[str]
     intent: str | None = None
     degraded: bool = False
+    recipe_ids: tuple[str, ...] = ()
 
 
 def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
@@ -144,7 +143,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
     """
     backend = BACKEND
     if backend is None:
-        return _skeleton(messages)
+        return Reply(pieces=iter((fallback_text(),)), degraded=True)
     catalog_only = recipe_mode() == "catalog-only"
     if catalog_only:
         base_backend = backend
@@ -158,6 +157,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
     store = _get_store()
     model = _model
 
+    infer_constraints = partial(understanding.infer_constraints, model) if model else None
     stack = _load(store, session_id, history=users[:-1])
     if stack is None:
         stack = turn.rebuild(
@@ -167,6 +167,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
             trace_id=trace_id,
             now=now,
             profile_id=profile_id,
+            infer_constraints=infer_constraints,
         )
     result = turn.advance(
         stack,
@@ -178,6 +179,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
         profile_id=profile_id,
         infer_preference=partial(preference.infer_preference, model) if model else None,
         nutrition_members=nutrition_members,
+        infer_constraints=infer_constraints,
     )
     if model is not None and not catalog_only:
         result = turn.fill_library_gap(result, backend, partial(supplement.supplement, model))
@@ -194,23 +196,31 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
     store.save(
         session_id,
         {
+            "stack_revision": _STACK_REVISION,
             "user_turns": len(users),
             "history_fingerprint": _history_fingerprint(users),
             "stack": result.stack.model_dump(mode="json"),
         },
     )
     text = render(result)
-    reply = Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=result.route.intent.value)
+    reply = Reply(
+        pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS),
+        intent=result.route.intent.value,
+        recipe_ids=tuple(slot.recipe_id for slot in result.plan.slots) if result.plan else (),
+    )
     if model is not None and result.plan is not None and result.plan.slots:
-        reply.pieces = _with_explanation(reply, reply.pieces, model, result.plan)
+        reply.pieces = _with_explanation(
+            reply, reply.pieces, model, result.plan, backend.recipes, preference_labels(result.stack)
+        )
     return reply
 
 
 def _with_explanation(
-    reply: Reply, base: Iterator[str], model: ChatCompletions, plan: PlanVersion
+    reply: Reply, base: Iterator[str], model: ChatCompletions, plan: PlanVersion,
+    lookup: explanation.Lookup, preferences: list[str],
 ) -> Iterator[str]:
     yield from base
-    note = explanation.explain(model, plan)
+    note = explanation.explain(model, plan, lookup, preferences)
     if note is None:
         reply.degraded = True
         return
@@ -219,8 +229,8 @@ def _with_explanation(
 
 def answer_text(
     messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None, **options
-) -> tuple[str, bool]:
-    """一次拿到整段回答，返回 (文本, 是否降级)。出任何错、或回答为空，都换成兜底回答。
+) -> tuple[str, bool, tuple[str, ...]]:
+    """一次拿到整段回答、降级状态和菜谱 ID。出错或回答为空时使用兜底回复。
 
     api/app.py 和 api/mock_server.py 的非流式分支都走这里，降级规则只有这一份。
     """
@@ -229,11 +239,11 @@ def answer_text(
         text = "".join(str(p) for p in reply.pieces)
     except Exception:
         log.exception("后端处理失败，已降级 trace_id=%s", trace_id)
-        return fallback_text(), True
+        return fallback_text(), True, ()
     if not text.strip():
         log.warning("后端返回空内容，已降级 trace_id=%s", trace_id)
-        return fallback_text(), True
-    return text, reply.degraded
+        return fallback_text(), True, ()
+    return text, reply.degraded, reply.recipe_ids
 
 
 def render(result: turn.TurnResult) -> str:
@@ -262,9 +272,7 @@ def render(result: turn.TurnResult) -> str:
         for c in stack.conflicts
         if c.must_surface and c.detected_at_turn == stack.meta.turn
     )
-    labels = preference.mapped_labels(stack)
-    if stack.soft.taste.get("light", 0) > 0 and "清淡" not in labels:
-        labels.append("清淡")
+    labels = preference_labels(stack)
     if labels:
         lines.append(f"已识别条件：偏好{'、'.join(labels)}")
     for status, label in (
@@ -277,6 +285,13 @@ def render(result: turn.TurnResult) -> str:
             lines.append(f"{label}：{'；'.join(items)}")
     lines.append(CORRECTION_HINT)
     return "\n".join(lines)
+
+
+def preference_labels(stack: ConstraintStack) -> list[str]:
+    labels = preference.mapped_labels(stack)
+    if stack.soft.taste.get("light", 0) > 0 and "清淡" not in labels:
+        labels.append("清淡")
+    return labels
 
 
 def _history_fingerprint(users: list[str]) -> str:
@@ -292,6 +307,7 @@ def _load(store: SessionStore, session_id: str, history: list[str]) -> Constrain
     state = store.get(session_id)
     if (
         not state
+        or state.get("stack_revision") != _STACK_REVISION
         or state.get("user_turns") != len(history)
         or state.get("history_fingerprint") != _history_fingerprint(history)
     ):
@@ -313,28 +329,8 @@ def _get_store() -> SessionStore:
     return _store
 
 
-def _skeleton(messages: list[Any]) -> Reply:
-    last_user = _last_user_text(messages)
-    text = (
-        "【骨架响应】系统尚未接入检索、过敏过滤与大模型，以下内容仅用于验证接口格式。\n"
-        f"收到您的需求：「{last_user[:40]}」。\n"
-        f"为您推荐：{'、'.join(PLACEHOLDER_DISHES)}。\n"
-        "如需调整口味、人数或忌口，直接告诉我即可。"
-    )
-    return Reply(pieces=_in_pieces(text, PLACEHOLDER_PIECE_CHARS), intent=None)
-
-
 def fallback_text() -> str:
-    """任何环节出错时的兜底回答（契约 §6：不许报错，必须给可用内容）。
-
-    故意不点具体菜名：此时拿不到过敏过滤结果，点名任何一道菜都可能踩中用户的忌口。
-    TODO(D)：W2 移到 gen/fallback.py，改为从已过滤的候选里取菜。
-    """
-    return (
-        "抱歉，系统刚才处理得有点慢，先给您一个稳妥的搭配思路："
-        "一道蒸或炖的荤菜、一道清炒时蔬、一份汤或粥，口味以清淡为主。"
-        "您可以再说一次需求，我会给出具体菜品。"
-    )
+    return "暂时无法校验菜谱安全。请稍后重试，我会按您的过敏和忌口条件筛选菜品。"
 
 
 def _user_texts(messages: list[Any]) -> list[str]:
@@ -344,15 +340,6 @@ def _user_texts(messages: list[Any]) -> list[str]:
         for item in messages
         if isinstance(item, dict) and item.get("role") == "user"
     ]
-
-
-def _last_user_text(messages: list[Any]) -> str:
-    for item in reversed(messages):
-        if isinstance(item, dict) and item.get("role") == "user":
-            text = message_text(item.get("content")).strip()
-            if text:
-                return text
-    return ""
 
 
 def _in_pieces(text: str, size: int) -> Iterator[str]:

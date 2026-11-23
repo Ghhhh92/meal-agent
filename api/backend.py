@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from functools import cache
 
 from api import pipeline
-from dialog import turn
+from dialog import constraint, turn
 from gen.supplement import can_use_supplement, recipe_options
 from retrieval import pool as retrieval
 from solver.schema import ConstraintStack, PlanSlot, RecipeCard
@@ -29,16 +29,18 @@ def build() -> turn.Backend:
 def install() -> turn.Backend | None:
     """装进 pipeline.BACKEND，并预读菜谱卡片，免得第一个请求现读 2000 张卡片拖慢首 Token。
 
-    装不上**不抛异常**：卡片文件损坏、字段与契约不符时，退回骨架响应也比进程起不来强。
+    装不上**不抛异常**：卡片文件损坏或字段与契约不符时，API 继续提供安全兜底。
     崩在启动阶段 = 整场比赛没有可访问的 API（架构 v1.0 §0 红线 R3：0 分来自超时和报错，
     不来自答案不完美）。返回 None 表示没装上；pipeline.BACKEND 才是唯一开关，
     失败时不动它，避免把已经装好的后端覆盖掉。
     """
     try:
-        _cards_by_id()
+        if not _cards_by_id():
+            raise ValueError("菜谱库没有可加载的卡片")
+        constraint.load_data()
         backend = build()
     except Exception:
-        log.exception("菜谱卡片读取或后端构建失败，降级为骨架响应（接口继续可用）")
+        log.exception("菜谱卡片读取或后端构建失败，降级为安全兜底（接口继续可用）")
         return None
     pipeline.BACKEND = backend
     return backend
@@ -72,6 +74,4 @@ def lookup(recipe_id: str) -> RecipeCard | None:
 
 @cache
 def _cards_by_id() -> Mapping[str, RecipeCard]:
-    # 和检索共用 retrieval/pool 已缓存的卡片，不再读一遍盘。
-    # TODO(D)：请 B 在 retrieval/pool 暴露公开的取全量卡片函数，换掉这里的私有调用。
-    return {card.dish_id: card for card in retrieval._load_cards()}
+    return {card.dish_id: card for card in retrieval.load_cards()}

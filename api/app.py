@@ -154,7 +154,7 @@ async def chat_completions(request: Request) -> Any:
             headers=headers,
         )
 
-    text, degraded = await asyncio.to_thread(
+    text, degraded, recipe_ids = await asyncio.to_thread(
         pipeline.answer_text, messages, session_id, trace_id, profile_id, **options
     )
     return JSONResponse(
@@ -171,6 +171,7 @@ async def chat_completions(request: Request) -> Any:
                 "session_id": session_id,
                 "session_source": source,
                 "degraded": degraded,
+                "recipe_ids": recipe_ids,
                 "trace_id": trace_id,
             },
         },
@@ -192,10 +193,6 @@ def _messages_ok(messages: Any) -> bool:
 _END = object()
 
 
-def _open_pieces(messages: list[Any], session_id: str, profile_id: Any = None, options=None) -> Any:
-    return iter(pipeline.answer(messages, session_id, profile_id, **(options or {})).pieces)
-
-
 async def _wait_with_heartbeat(fn: Callable[..., Any], *args: Any, out: list[Any]) -> AsyncIterator[str]:
     """在线程里跑阻塞调用 fn；等太久就吐心跳。结果（future）放进 out[0]。"""
     fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
@@ -213,17 +210,22 @@ async def _event_stream(
     base = chunk_base(new_completion_id(), int(time.time()), MODEL_NAME)
     yield sse(role_chunk(base))
 
-    # 1. 启动后端，拿到片段迭代器
+    # 1. 启动后端，保留回复元数据
     box: list[Any] = []
+
+    def open_reply() -> pipeline.Reply:
+        return pipeline.answer(messages, session_id, profile_id, **options)
+
     async for beat in _wait_with_heartbeat(
-        _open_pieces, messages, session_id, profile_id, options, out=box
+        open_reply, out=box
     ):
         yield beat
     try:
-        pieces = box[0].result()
+        reply = box[0].result()
     except Exception:
         log.exception("后端启动失败，已降级 trace_id=%s", trace_id)
-        pieces = iter([pipeline.fallback_text()])
+        reply = pipeline.Reply(pieces=iter((pipeline.fallback_text(),)), degraded=True)
+    pieces = iter(reply.pieces)
 
     # 2. 一段段取，攒成句子发出去
     buf = SentenceBuffer()
@@ -236,10 +238,13 @@ async def _event_stream(
             piece = box[0].result()
         except Exception:
             log.exception("流式输出中途失败 trace_id=%s", trace_id)
+            reply.degraded = True
             rest = buf.flush()
             if rest:
                 yield sse(content_chunk(base, rest))
             note = MIDSTREAM_NOTE if sent_nonblank or rest.strip() else pipeline.fallback_text()
+            if not sent_nonblank and not rest.strip():
+                reply.recipe_ids = ()
             yield sse(content_chunk(base, note))
             break
         if piece is _END:
@@ -248,13 +253,15 @@ async def _event_stream(
                 yield sse(content_chunk(base, rest))
             if not sent_nonblank and not rest.strip():
                 # 空串和纯空白都需要兜底；已发送的空白不算有效回答。
+                reply.degraded = True
+                reply.recipe_ids = ()
                 yield sse(content_chunk(base, pipeline.fallback_text()))
             break
         for sentence in buf.feed(str(piece)):
             sent_nonblank = sent_nonblank or bool(sentence.strip())
             yield sse(content_chunk(base, sentence))
 
-    yield sse(stop_chunk(base))
+    yield sse({**stop_chunk(base), "x_agent": {"degraded": reply.degraded, "recipe_ids": reply.recipe_ids}})
     yield DONE
 
 

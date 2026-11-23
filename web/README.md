@@ -1,7 +1,7 @@
 # web/ —— 演示前端
 
 答辩与演示视频用的网页界面，视觉参考方太官网（黑白留白、深红点缀、香槟金辅助）。
-纯静态页面 + 一个标准库小服务，不改后端任何代码，也不参与评测。
+纯静态页面 + 一个标准库小服务，用于展示同一套 API 的推荐结果。
 
 ## 启动
 
@@ -25,8 +25,8 @@ python web/serve.py --api http://<公网IP>:8000   # 直接连线上服务演示
 
 ## 页面做了什么
 
-- 调用 `/v1/chat/completions`（默认流式），每个对话带固定 `session_id`，可选 `profile_id`。
-- 把回复按 `api/pipeline.render()` 的格式解析成菜品卡片，菜名到 `data/processed/recipe_cards.json` 查食材与做法。
+- 调用 `/v1/chat/completions`（默认流式），每个对话带固定 `session_id`，可选 `profile_id`。切换档案时开启新会话。
+- 用回复里的菜名展示菜单，通过 `x_agent.recipe_ids` 里的 ID 查询配料和做法。流式响应在结束帧提供这些 ID。
   **`render()` 的文本格式改了，这里的 `HEAD_RE` / `DISH_RE` 要跟着改。**
 - 快捷提问来自官方 20 组用例，多轮用例点一下会按顺序自动发完。
 - 首字延迟按首个含 `content` 的块计时（与契约 §5.1 口径一致），含本机转发开销，只作演示参考，不能替代 `deploy/bench/` 的压测数据。

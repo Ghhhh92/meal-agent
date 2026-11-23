@@ -12,6 +12,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from retrieval.pool import load_cards
 from solver.schema import ClinicalLevel
 from verify import allergen_match
 from verify.allergen_match import AllergenTables
@@ -78,13 +79,20 @@ def load_data(root: Path = DATA_ROOT) -> Data:
     }
     efficacy = {term: term for p in profiles.values() for term in profile_values(p, "efficacy")[1]}
     efficacy_lexicon = _read_json(lexicons / "efficacy_labels.json", default={})
+    ingredient_alias = _read_json(lexicons / "ingredient_dict.json")
+    cards = load_cards() if root == DATA_ROOT else load_cards(root / "processed/recipe_cards.json")
+    for card in cards:
+        for ingredient in card.ingredients:
+            if ingredient.normalized:
+                ingredient_alias.setdefault(ingredient.name, ingredient.normalized)
+                ingredient_alias.setdefault(ingredient.normalized, ingredient.normalized)
     return Data(
         profiles=profiles,
         allergen_alias=_read_json(lexicons / "allergen_alias.json"),
         allergen_expansion={
             k: tuple(v) for k, v in _read_json(lexicons / "allergen_expansion.json").items()
         },
-        ingredient_alias=_read_json(lexicons / "ingredient_dict.json"),
+        ingredient_alias=ingredient_alias,
         clinical_map=clinical,
         efficacy={**efficacy, **_EXTRA_EFFICACY},
         efficacy_labels={k: tuple(v) for k, v in efficacy_lexicon.get("labels", {}).items()},

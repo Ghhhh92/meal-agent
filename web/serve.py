@@ -6,7 +6,7 @@
     后端（api/app.py 或 api/mock_server.py）一行不用改，也不用开 CORS。
 
 另外提供三个只读接口，给页面补充展示信息（不参与推荐，也不影响评测）：
-    GET /web-api/recipes?name=菜名&name=菜名   按菜名查菜谱卡片（食材、步骤、标签）
+    GET /web-api/recipes?id=菜谱ID&id=菜谱ID   按 ID 查菜谱卡片（食材、步骤、标签）
     GET /web-api/profiles                      50 份健康档案
     GET /web-api/cases                         官方 20 组对话用例（用作快捷提问）
 
@@ -63,20 +63,17 @@ log = logging.getLogger("meal-agent.web")
 
 @lru_cache(maxsize=1)
 def recipe_index() -> dict[str, dict]:
-    """菜名 → 精简后的菜谱卡片。同名菜只保留第一条。"""
+    """菜谱 ID → 精简后的菜谱卡片。"""
     cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
     cards.extend(card.model_dump() for card in recipe_options().values())
     index: dict[str, dict] = {}
     for card in cards:
-        name = card.get("name")
-        if not name or name in index:
-            continue
         slim = {k: card.get(k) for k in CARD_FIELDS}
         slim["ingredients"] = [
             {"name": i.get("name"), "amount": i.get("amount_text") or ""}
             for i in card.get("ingredients") or []
         ]
-        index[name] = slim
+        index[card["dish_id"]] = slim
     return index
 
 
@@ -115,9 +112,9 @@ class Handler(BaseHTTPRequestHandler):
     def _web_api(self, path: str) -> None:
         try:
             if path == "/web-api/recipes":
-                names = parse_qs(urlsplit(self.path).query).get("name", [])[:20]
+                ids = parse_qs(urlsplit(self.path).query).get("id", [])[:20]
                 index = recipe_index()
-                self._json(200, {"recipes": {n: index[n] for n in names if n in index}})
+                self._json(200, {"recipes": {dish_id: index[dish_id] for dish_id in ids if dish_id in index}})
             elif path == "/web-api/profiles":
                 self._json(200, {"profiles": read_json(PROFILES_PATH)})
             elif path == "/web-api/cases":
