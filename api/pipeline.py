@@ -11,8 +11,9 @@ answer() 的签名和 Reply 的结构不变，后端怎么换，api/app.py 都�
 候选菜来自 B 的检索和 E 的硬约束过滤，由 api/backend.install() 在服务启动时装进 BACKEND。
 没装（BACKEND 为 None）时 answer() 返回安全校验不可用的提示，并标记降级。
 
-answer() 先返回规则回复的片段。启用模型时，再请求搭配说明。
-API 层负责把片段攒成句子再发出去。
+启用模型时，模型只在两头出现：规则没听懂的分句由 gen/understanding 兜底识别过敏、忌口和必用食材
+（只能追加，不能删除）；规则菜单发出后，再由 gen/explanation 写一段核对过的搭配说明。
+中间的过滤、组菜和核验始终由规则完成。API 层负责把片段攒成句子再发出去。
 """
 
 import hashlib
@@ -31,7 +32,7 @@ from pydantic import TypeAdapter, ValidationError
 from api.session import message_text
 from dialog import turn
 from dialog.session import SessionStore
-from gen import explanation, preference, supplement
+from gen import explanation, preference, supplement, understanding
 from gen.adapters.chat_completions import ChatCompletions
 from solver.schema import ConstraintStack, NutritionMember, PlanVersion
 from verify.intake import intake_notes
@@ -124,6 +125,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
     store = _get_store()
     model = _model
 
+    infer_constraints = partial(understanding.infer_constraints, model) if model else None
     stack = _load(store, session_id, history=users[:-1])
     if stack is None:
         stack = turn.rebuild(
@@ -133,6 +135,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
             trace_id=trace_id,
             now=now,
             profile_id=profile_id,
+            infer_constraints=infer_constraints,
         )
     result = turn.advance(
         stack,
@@ -144,6 +147,7 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
         profile_id=profile_id,
         infer_preference=partial(preference.infer_preference, model) if model else None,
         nutrition_members=nutrition_members,
+        infer_constraints=infer_constraints,
     )
     if model is not None and not catalog_only:
         result = turn.fill_library_gap(result, backend, partial(supplement.supplement, model))
@@ -173,15 +177,18 @@ def answer(messages: list[Any], session_id: str, profile_id: Any = None, *,
         recipe_ids=tuple(slot.recipe_id for slot in result.plan.slots) if result.plan else (),
     )
     if model is not None and result.plan is not None and result.plan.slots:
-        reply.pieces = _with_explanation(reply, reply.pieces, model, result.plan)
+        reply.pieces = _with_explanation(
+            reply, reply.pieces, model, result.plan, backend.recipes, preference_labels(result.stack)
+        )
     return reply
 
 
 def _with_explanation(
-    reply: Reply, base: Iterator[str], model: ChatCompletions, plan: PlanVersion
+    reply: Reply, base: Iterator[str], model: ChatCompletions, plan: PlanVersion,
+    lookup: explanation.Lookup, preferences: list[str],
 ) -> Iterator[str]:
     yield from base
-    note = explanation.explain(model, plan)
+    note = explanation.explain(model, plan, lookup, preferences)
     if note is None:
         reply.degraded = True
         return
@@ -233,9 +240,7 @@ def render(result: turn.TurnResult) -> str:
         for c in stack.conflicts
         if c.must_surface and c.detected_at_turn == stack.meta.turn
     )
-    labels = preference.mapped_labels(stack)
-    if stack.soft.taste.get("light", 0) > 0 and "清淡" not in labels:
-        labels.append("清淡")
+    labels = preference_labels(stack)
     if labels:
         lines.append(f"已识别条件：偏好{'、'.join(labels)}")
     for status, label in (
@@ -248,6 +253,13 @@ def render(result: turn.TurnResult) -> str:
             lines.append(f"{label}：{'；'.join(items)}")
     lines.append(CORRECTION_HINT)
     return "\n".join(lines)
+
+
+def preference_labels(stack: ConstraintStack) -> list[str]:
+    labels = preference.mapped_labels(stack)
+    if stack.soft.taste.get("light", 0) > 0 and "清淡" not in labels:
+        labels.append("清淡")
+    return labels
 
 
 def _history_fingerprint(users: list[str]) -> str:
