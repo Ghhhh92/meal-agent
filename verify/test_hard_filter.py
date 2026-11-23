@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from verify.allergen_match import allergen_hits, expand_allergens
 from verify.conftest import make_card, make_hard
 from verify.hard_filter import (
@@ -110,3 +112,34 @@ def test_clinical_non_harmful_dims_not_filtered(real_tables):
     card = make_card(tendency={"蛋白": 2, "纤维": 2})
     hard = make_hard(clinical={"protein": "high", "fiber": "high"})
     assert violations_for_card(card, hard, real_tables) == []
+
+
+# ── 忌口同义归一：蒜/葱 的细分写法（2026-11-23）──────────────────────────
+#
+# 线上「不吃蒜」仍推荐「蚝油生菜（蒜蓉 10g）」——配料里 95 种蒜/葱写法，
+# 而 allergen_alias 里一条都没有，归一后对不上。
+
+
+@pytest.mark.parametrize(
+    ("forbidden", "ingredient", "kept_name"),
+    [
+        ("蒜", "蒜蓉", "清炒时蔬"),
+        ("蒜", "蒜片", "清炒时蔬"),
+        ("葱", "葱丝", "清炒时蔬"),
+        ("葱", "葱白", "清炒时蔬"),
+    ],
+)
+def test_forbidden_synonyms_filter_variants(forbidden, ingredient, kept_name):
+    cards = [
+        make_card("r-bad", "含忌口菜", ((ingredient, ingredient), ("生菜", "生菜"))),
+        make_card("r-ok", kept_name, (("生菜", "生菜"),)),
+    ]
+    kept = filter_candidates(cards, make_hard(forbidden_ingredients=(forbidden,)))
+    assert [card.name for card in kept] == [kept_name]
+
+
+def test_onion_is_not_scallion():
+    """洋葱不是葱：不能因为「不吃葱」把洋葱一起禁掉。"""
+    cards = [make_card("r-onion", "洋葱炒蛋", (("洋葱", "洋葱"), ("鸡蛋", "鸡蛋")))]
+    kept = filter_candidates(cards, make_hard(forbidden_ingredients=("葱",)))
+    assert [card.name for card in kept] == ["洋葱炒蛋"]

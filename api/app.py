@@ -140,7 +140,7 @@ async def chat_completions(request: Request) -> Any:
     headers = {"X-Session-Id": encode_session_header(session_id)}
     # 健康档案编号（契约 §4.1）：原样透传，合法性与 1–50 范围由 dialog 层校验。
     # 不传即 None —— 只靠对话内容工作，这是官方用例走的主路径。
-    profile_id = body.get("profile_id")
+    profile_id = pipeline.profile_id_of(body)
     try:
         options = pipeline.nutrition_options(body)
     except ValueError as exc:

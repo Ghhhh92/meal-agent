@@ -4,8 +4,11 @@
 判断不出来的分句原样放进 ConstraintPatch.unresolved，由合并时记进 provenance（契约 §5.1 不阻塞）。
 """
 
+import json
 import re
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 from dialog.constraint.lexicon import Data, load_data
@@ -113,8 +116,26 @@ _LIST_SEP = re.compile(r"或者|或是|还是|以及|或|和|跟|与|及|、|/")
 _TRAILING = re.compile(r"(吧|啊|呀|的|了|都行|都可以|也行|之类)+$")
 
 
+@cache
+def _compound_items() -> dict[str, tuple[str, ...]]:
+    """连写忌口词表（葱蒜 → 葱+蒜）。词表在 data/lexicons/，代码里不写词。"""
+    path = Path(__file__).resolve().parents[2] / "data/lexicons/item_compounds.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {key: tuple(value) for key, value in raw.items() if isinstance(value, list)}
+
+
 def _split_items(text: str) -> list[str]:
-    return [s for s in (_TRAILING.sub("", p.strip()) for p in _LIST_SEP.split(text)) if s]
+    parts = [s for s in (_TRAILING.sub("", p.strip()) for p in _LIST_SEP.split(text)) if s]
+    expanded: list[str] = []
+    for part in parts:
+        # 「不要葱蒜」会被整体抽成一个词，词典里查不到就整句失效。
+        # 切不出已知食材时保持原样，不硬猜。
+        compound = _compound_items().get(part)
+        expanded.extend(compound) if compound else expanded.append(part)
+    return expanded
 
 
 # 成员与不具名的一方。成员只用来记 audience_members，不改变条件本身。
@@ -379,7 +400,9 @@ def _style(clause: str, data: Data) -> list[_Hit]:
 
 
 _ROLE_PLAN = re.compile(rf"(?P<a>{_NUM})(个|道)?菜(?P<b>{_NUM})(个|道)?汤")
-_DISH_COUNT = re.compile(rf"(?P<n>{_NUM})(个|道)菜")
+# 「把第二道菜换掉」里的「二道菜」是指代，不是菜数；后接换/改时同理。
+_DISH_COUNT = re.compile(rf"(?<!第)(?P<n>{_NUM})(个|道)菜")
+_SWAP_AFTER = re.compile(r"(?:换成|换掉|换个|换一|换|改|替|不要|不喜欢)")
 # 「再加一道菜」「加个汤」「少一个菜」说的是增减，不是总数：按总数理解会把 3 道菜砍成 1 道。
 # 值是 (角色, 增减数)，角色为 None 表示没说类别；合并时按当前方案的菜数换算。
 _KINDS = r"(?P<kind>菜|汤|羹|凉菜|冷菜|主食|米饭|甜点|甜品)"
@@ -428,7 +451,12 @@ def _dishes(clause: str, data: Data) -> list[_Hit]:
             if n:
                 role = KIND_ROLE.get(m.group("kind"))
                 return [_Hit("structure.dish_delta", (role, sign * n), "rule:菜数增减", m.span())]
-    if (m := _DISH_COUNT.search(clause)) and (n := _to_int(m.group("n"))):
+    # 序数指代（第二道菜）与换菜语境（两道菜换掉）都不是在说总数。
+    if (
+        (m := _DISH_COUNT.search(clause))
+        and (n := _to_int(m.group("n")))
+        and not _SWAP_AFTER.match(clause[m.end() :])
+    ):
         return [_Hit("structure.dish_count", n, "rule:菜数抽取", m.span())]
     return []
 

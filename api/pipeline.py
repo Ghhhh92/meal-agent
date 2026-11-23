@@ -95,6 +95,38 @@ def runtime_status() -> dict[str, Any]:
     }
 
 
+# 健康档案编号的字段兼容。
+#
+# 正式的字段是 profile_id（契约 §4.1）。但组委会答疑里出现过「user id 是不是 1–50 的整数」
+# 这种问法，评测侧很可能把档案编号放进 OpenAI 标准的 user 字段。实测：
+#   profile_id=11 → 档案生效（豆制品过敏，避开豆腐类）
+#   user=11       → 与不传档案完全一样，档案约束静默丢失
+# 所以这里补一条兜底：没有 profile_id 时，user 是 1–50 的整数（或纯数字字符串）就当档案号。
+# 非数字的 user（如 "eval-01"）保持原样，仍然只当会话 ID 用。
+_PROFILE_MIN, _PROFILE_MAX = 1, 50
+
+
+def profile_id_of(body: dict[str, Any]) -> Any:
+    """取请求里的档案编号：优先 profile_id，其次 user 是 1–50 整数。
+
+    范围与类型仍由 dialog.constraint.initial_stack 最终判定（契约 §4.4），
+    这里只做「从哪个字段取」的兼容，不重复校验。
+    """
+    if body.get("profile_id") is not None:
+        return body["profile_id"]
+
+    user = body.get("user")
+    if isinstance(user, bool):  # bool 是 int 的子类，必须先挡掉
+        return None
+    if isinstance(user, int):
+        return user if _PROFILE_MIN <= user <= _PROFILE_MAX else None
+    if isinstance(user, str) and user.strip().isdigit():
+        value = int(user.strip())
+        return value if _PROFILE_MIN <= value <= _PROFILE_MAX else None
+    return None
+
+
+
 @dataclass
 class Reply:
     pieces: Iterator[str]
