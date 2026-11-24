@@ -183,7 +183,7 @@
 | L1 会话 | `dialog/router` | 意图分类（六类）+ 约束增量抽取 | utterance + 约束栈 | `intent` + `constraint_patch` | 分类失败 → 默认 `constraint_append` |
 | L1 会话 | `dialog/constraint` | **★ v1.0.1 归属调整**（原 `solver/constraint`）：把 `constraint_patch` 套用到约束栈、归一、冲突检测 | 档案 + `constraint_patch` | 标准化约束集 | 冲突 → 写 `conflicts[]`，**不静默丢弃** |
 | L1 会话 | `dialog/patch` | **★ v1.0.1 归属调整**（原 `solver/patch`）：最小修改——把"换菜 / 不要 / 回溯"转成约束增量，再调 `solver/compose` 重算受影响槽位 | 现方案 + 变更意图 | 新方案裁定书 | 替换无解 → 保留原槽位并说明 |
-| L2 候选 | `verify/hard_filter` | **★ v1.0.1 归属调整**（原 `retrieval/filter`）：**硬约束过滤**（过敏/忌口/人群禁忌）。被 `retrieval/hybrid` 前置调用；与 L5 的 `verify/hard` **共用同一份过敏原归一 + 匹配实现** | 全量索引 + 硬约束集 | 合法候选子集 | **候选为空 → 转生成分支（R1 兜底），不是报错** |
+| L2 候选 | `verify/hard_filter` | **★ v1.0.1 归属调整**（原 `retrieval/filter`）：**硬约束过滤**（过敏/忌口/人群禁忌）。被 `retrieval/pool` 前置调用；与 L5 的 `verify/hard` **共用同一份过敏原归一 + 匹配实现** | 全量索引 + 硬约束集 | 合法候选子集 | **候选为空 → 转生成分支（R1 兜底），不是报错** |
 | L2 候选 | `retrieval/pool` | **★ v1.1 实装**（原 `retrieval/hybrid` 的 BM25 + 稠密向量召回 → RRF 融合**未采用**）：纯规则多因子打分，2000 卡全量装内存后排序 | 约束栈 + 全量卡片 | 打分排序后的候选流 | 空池 → 返回 `[]`，由上层降级 |
 | L2 候选 | ~~`retrieval/rerank`~~ | **★ v1.1 未采用**：无 Cross-Encoder 精排。同分次序由 `pool._role_rank` 破序（正餐 0 < 其他 1 < 甜点 2） | — | — | — |
 | L3 裁定 | `solver/scoring` | 多因子打分（**C 的纯函数**） | 候选 + 约束 | 打分向量 | — |
