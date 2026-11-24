@@ -15,8 +15,8 @@ dependencies = [
     "pydantic~=2.9",
 
     # ── 检索层 ───────────────────────────────────────────────
-    "jieba~=0.42",
-    "rank-bm25~=0.2",
+    # 无第三方依赖：retrieval/pool.py 是纯规则多因子打分（无 jieba / 无 BM25 / 无向量 / 无精排）。
+    # 历史上列过 jieba + rank-bm25，v1.1（2026-11-24）确认不采用，见架构文档 §12 变更 23。
 
     # ── 推理与向量模型 ──────────────────────────────────────
     # [待核实: W1 D1 由 A 实测确定 vLLM 与 FlagEmbedding 的可用版本组合]
@@ -27,7 +27,7 @@ dependencies = [
 # GPU 依赖仅用于 A 的模型环境；接口测试依赖由 CI 单独安装。
 gpu = [
     "vllm",
-    "FlagEmbedding",
+    "FlagEmbedding",   # 历史遗留：v1.1 检索层无模型，仅 vLLM 侧仍需要 GPU 环境
     "torch",
 ]
 dev = [

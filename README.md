@@ -7,14 +7,14 @@
 
 ## 一句话说清这个系统
 
-**不是**自主 Agent 循环，而是「**模型负责听懂和说清，规则负责不出错**」的管线：模型只在两头出现，中间的过滤、组菜和核验全部由规则完成。
+**不是**自主 Agent 循环，而是「**模型负责听懂和说清，规则负责不出错**」的管线：模型只出现在 4 个受限调用点（理解兜底 / 偏好映射 / 补位 / 搭配说明），每次输出都要过程序核对；过滤、组菜和核验全部由规则完成。未配置模型时，全链路纯规则也能出完整答案。
 
 ```
 自然语言 → 意图路由 → ConstraintStack（约束栈）  ← 规则没听懂的分句由 LLM 兜底，只能追加过敏/忌口/必用
                               ↓
               硬约束过滤（过敏/忌口：硬编码，绝不进 Prompt）
                               ↓
-              检索（BM25 + BGE-M3 + RRF + Reranker-v2-m3）
+              检索（纯规则多因子打分；无 BM25 / 无向量库 / 无重排）
                               ↓
               求解器（单人打分 / 多人分槽贪心 + 冲突消解）  ← 纯函数
                               ↓
@@ -22,6 +22,8 @@
                               ↓
               规则菜单 → LLM 搭配说明（只引用方案事实，核对不过就不显示）→ OpenAI 兼容流式输出
 ```
+
+> 检索这一层没有模型：2000 张菜谱卡全量装内存，按必用食材 / 主蛋白 / 口味与偏好 / 角色配额 / 可用食材逐项打分，超时长扣分（`retrieval/pool.py`，127 行）。同分时按菜品角色破序，避免「今晚吃啥」退化成按 CSV 行序出菜。2000 条规模用不上向量库，也不为此多起一个容器。
 
 三条设计红线（改动需全队确认）：
 
@@ -104,14 +106,14 @@ curl -sN http://127.0.0.1:8000/v1/chat/completions \
 | 路径 | 归属 | 说明 |
 |---|---|---|
 | `contracts/` | **C + D 双人审** | ★ 契约文件。全队唯一真相源，改一次会让 B/C/D 同时挂 |
-| `solver/` | C | ★ 纯函数求解器。**只放 3 个文件**（`schema.py` / `scoring.py` / `compose.py`），**禁止 IO / HTTP / LLM / 数据加载** |
-| `retrieval/` | B | 召回 / RRF 融合 / 精排（**过滤不在这层**） |
+| `solver/` | C | ★ 纯函数求解器。`schema.py` / `scoring.py` / `compose.py` / `preferences.py` + `tests/`；**禁止 IO / HTTP / LLM / 数据加载**（⚠️ `preferences.py` 现读 `data/lexicons/efficacy_labels.json`，是尚未消掉的例外） |
+| `retrieval/` | B | 规则召回与排序（`pool.py`：多因子打分 → 同分按菜品角色破序）。**无 BM25 / 无向量库 / 无 RRF / 无重排**；**过滤不在这层** |
 | `dialog/` | D | 意图路由 / 六类交互 / session / 约束栈套用（`constraint/`：槽位 / 人群 / 冲突）/ 多轮修改（`patch.py`） |
-| `api/` | D | OpenAI 兼容层。其中 `mock_server.py` = 标准库 HTTP 外壳的参考实现，回答由 `api/pipeline` 给出（A 维护，D 接上真实链路后替换；**接口形状以它为对照**） |
-| `gen/` | A + D | 生成层 + 模型适配器（本地 vLLM 主链路 / 云 API 备选降级） |
+| `api/` | D | OpenAI 兼容层。`app.py`（FastAPI，真实服务）与 `mock_server.py`（标准库外壳，用于公网链路最小验证）共用同一条后端路径 `api/pipeline` + `api/backend`；**接口形状以 `contracts/api.md` 为对照** |
+| `gen/` | A + D | 受限模型调用点（理解兜底 / 偏好映射 / 补位 / 搭配说明）+ OpenAI 兼容适配器（`adapters/chat_completions.py`，`base_url` 指向本地 vLLM 或云 API；未配置即全规则出答案） |
 | `verify/` | **C + E 双人审** | ★ 硬约束过滤（前置，在线关键路径）+ 生成后校验器。**前置与复查共用同一份匹配实现，禁止各写一份** |
 | `eval/` | E | 评测集 / 自动评分复刻器 / 回归流水线 |
-| `deploy/` | A | Dockerfile / entrypoint / bench |
+| `deploy/` | A | 部署脚本（`install.sh` / `rollback.sh` / systemd unit / 公网自检 `smoke.py`、`verify_public.py`）+ 压测 `bench/`；`Dockerfile` 在仓库根目录 |
 | `scripts/` | A | 协作工具（`git-hooks/pre-push`：禁止直推 main 的钩子，随仓库同步；`run_mock.bat`：双击启动本机 Mock） |
 | `data/raw/` | 只读 | ★ 原始数据，**任何人不得修改** |
 | `data/lexicons/` | B（+ C 共审） | 归一词典（食材归一主表 437 词条 / **过敏原归一 + 上位展开表**） |
