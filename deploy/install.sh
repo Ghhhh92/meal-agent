@@ -34,6 +34,9 @@ APP_DIR="/opt/meal-agent"
 STATE_DIR="/var/lib/meal-agent"
 LOG_DIR="/var/log/meal-agent"
 SERVICE="meal-agent-mock"
+# 网页演示服务：代码随包一起换，但进程不重启就会继续跑旧代码
+# （R8 部署漏重启，导致页面所有菜卡显示「菜谱库中未找到详情」）
+WEB_SERVICE="meal-agent-web"
 OWNER="ubuntu:ubuntu"
 PORT="8000"
 PACKAGE=""
@@ -67,6 +70,7 @@ usage() {
   --port N            服务端口（默认 8000）
   --app-dir PATH      部署目录（默认 /opt/meal-agent）
   --service NAME      systemd 服务名（默认 meal-agent-mock）
+  --web-service NAME  网页演示服务名（默认 meal-agent-web；填 none 跳过）
   --owner USER:GROUP  目录属主（默认 ubuntu:ubuntu）
   --install-unit      同时安装 deploy/meal-agent.service 并 daemon-reload
                       （默认**不动** systemd 单元，避免覆盖线上已跑通的服务定义）
@@ -85,6 +89,7 @@ while [ $# -gt 0 ]; do
     --port)         PORT="${2:-}"; shift 2 ;;
     --app-dir)      APP_DIR="${2:-}"; shift 2 ;;
     --service)      SERVICE="${2:-}"; shift 2 ;;
+    --web-service)  WEB_SERVICE="${2:-}"; shift 2 ;;
     --owner)        OWNER="${2:-}"; shift 2 ;;
     --install-unit) INSTALL_UNIT=1; shift ;;
     --dry-run)      DRY_RUN=1; shift ;;
@@ -207,6 +212,23 @@ urllib.request.urlopen(sys.argv[1], timeout=8).read()
 PY
   fi
   log "   /healthz OK"
+fi
+
+# 网页演示服务跟后端是两个 systemd 单元，install.sh 只重启后端。
+# 不重启 web，它会把旧代码一直留在内存里（R8 踩过：菜卡详情全部取不到）。
+if [ "$WEB_SERVICE" != "none" ] && systemctl cat "$WEB_SERVICE" >/dev/null 2>&1; then
+  log "⑩-2 重启网页演示服务 $WEB_SERVICE"
+  run "systemctl restart $WEB_SERVICE"
+  if [ "$DRY_RUN" = 0 ]; then
+    sleep 1
+    if systemctl is-active --quiet "$WEB_SERVICE"; then
+      log "   $WEB_SERVICE active"
+    else
+      log "   警告：$WEB_SERVICE 未起来，查 journalctl -u $WEB_SERVICE"
+    fi
+  fi
+else
+  log "⑩-2 未安装 $WEB_SERVICE，跳过"
 fi
 
 log "⑪ 升级后版本标记（应与包内一致）"
