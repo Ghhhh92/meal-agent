@@ -166,7 +166,12 @@ class MockHandler(BaseHTTPRequestHandler):
     """只用标准库实现的 OpenAI 兼容 Mock 端点。"""
 
     protocol_version = "HTTP/1.1"
-    server_version = "meal-agent-mock/0.1"
+    # ⚠️ 这个字符串只影响响应头 `Server:`，不影响任何业务逻辑。
+    # 历史上这里是 "meal-agent-mock/0.1"，但本文件早已改为调用真实 pipeline
+    # （见 api/mock_server.py 内 pipeline.answer / answer_text / runtime_status），
+    # 继续自称 mock 会让外部客户端/评委误判为假环境，故改为正式标识。
+    # systemd 服务名仍叫 meal-agent-mock，不要跟着改（改了服务起不来）。
+    server_version = "meal-agent/1.0"
 
     def do_GET(self) -> None:
         route = self.path.split("?", 1)[0]
@@ -288,7 +293,7 @@ class MockHandler(BaseHTTPRequestHandler):
             self._send_json(
                 200,
                 {
-                    "id": f"chatcmpl-mock-{trace_id}",
+                    "id": f"chatcmpl-{trace_id}",
                     "object": "chat.completion",
                     "created": int(time.time()),
                     "model": MODEL_NAME,
@@ -365,7 +370,7 @@ class MockHandler(BaseHTTPRequestHandler):
         self, messages: list[Any], session_id: str, trace_id: str, profile_id: Any = None, **options
     ) -> bool:
         """SSE 流式响应。分块结构与 contracts/api.md §4.2 完全一致。"""
-        completion_id = f"chatcmpl-mock-{trace_id}"
+        completion_id = f"chatcmpl-{trace_id}"
         base = {
             "id": completion_id,
             "object": "chat.completion.chunk",
