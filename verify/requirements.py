@@ -8,6 +8,24 @@ from typing import Literal
 from solver.schema import ConstraintStack, PlanSlot, RecipeCard
 from verify.timing import analyze_steps, missing_main_steps
 
+# Match recipe-card normalized names. This allowance is only for inventory;
+# hard constraints still inspect every ingredient on the original card.
+_PANTRY_STAPLES = frozenset({
+    "水", "清水", "温水", "温开水", "冷水", "热水", "纯净水",
+    "食用油", "植物油", "色拉油", "橄榄油", "玉米油", "菜籽油", "大豆油", "花生油",
+    "芝麻油", "麻油",
+    "盐", "海盐", "粗盐", "白砂糖", "糖", "冰糖", "红糖", "砂糖",
+    "酱油", "生抽", "老抽", "生抽酱油", "有机生抽",
+    "醋", "白醋", "陈醋", "香醋", "米醋", "料酒",
+    "葱", "大葱", "香葱", "葱白", "葱丝", "大葱半根", "葱白段", "葱绿", "大葱葱白",
+    "姜", "蒜", "蒜片", "蒜蓉", "蒜瓣", "蒜头",
+    "胡椒粉", "白胡椒粉", "黑胡椒粉", "黑胡椒", "胡椒", "花椒", "孜然粉",
+    "干辣椒", "干辣椒丝", "辣椒油", "鸡精", "鸡粉", "淀粉", "水淀粉", "玉米淀粉",
+})
+
+# These cuts can be prepared from the same raw ingredient.
+_INVENTORY_FORMS = {"土豆丝": "土豆", "去皮土豆": "土豆"}
+
 
 @dataclass(frozen=True)
 class Requirement:
@@ -22,8 +40,17 @@ def has_ingredient(card: RecipeCard | None, term: str) -> bool:
 def matches_inventory(card: RecipeCard, stack: ConstraintStack) -> bool:
     if not stack.inventory.strict or not stack.inventory.available:
         return True
-    allowed = {*stack.inventory.available, "水", "清水"}
-    return bool(card.ingredients) and all((item.normalized or item.name) in allowed for item in card.ingredients)
+    allowed = _PANTRY_STAPLES.union(stack.inventory.available)
+    return bool(card.ingredients) and all(
+        (name := item.normalized or item.name) in allowed or _INVENTORY_FORMS.get(name) in allowed
+        for item in card.ingredients
+    )
+
+
+def stocked_ingredients(card: RecipeCard, available: set[str]) -> frozenset[str]:
+    names = {item.normalized or item.name for item in card.ingredients}
+    equivalents = {_INVENTORY_FORMS.get(name, name) for name in names}
+    return frozenset(available & (names | equivalents))
 
 
 def _missing_time(card: RecipeCard) -> str:
