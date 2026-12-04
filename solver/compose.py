@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Sequence
 
 from solver.schema import Conflict, ConstraintStack, GlobalMetrics, MealPlan, PlanSlot, ScoredRecipe
+from verify.requirements import stocked_ingredients
 
 DEFAULT_DISH_COUNT = 3
 
@@ -28,15 +29,27 @@ def _balance_plan(
 ) -> list[ScoredRecipe]:
     """Improve table ratios with same-role replacements, retaining rank on ties."""
     structure = constraints.structure
+    strict_inventory = constraints.inventory.strict and bool(constraints.inventory.available)
     targets = [
-        ("meat_veg", ("荤", "素"), _ratio_counts(structure.meat_veg_ratio.target, len(selected))),
-        ("temp", ("冷", "热"), _ratio_counts(structure.cold_hot_ratio.target, len(selected))),
+        ("meat_veg", ("荤", "素"), structure.meat_veg_ratio),
+        ("temp", ("冷", "热"), structure.cold_hot_ratio),
+    ]
+    counts = [
+        (
+            field, categories, _ratio_counts(ratio.target, len(selected)),
+            ratio.tolerance if strict_inventory else 0,
+        )
+        for field, categories, ratio in targets
     ]
 
     def distance(items: list[ScoredRecipe]) -> int:
         return sum(
-            (sum(getattr(item.recipe, field) == category for item in items) - wanted) ** 2
-            for field, categories, target in targets
+            max(
+                0,
+                abs(sum(getattr(item.recipe, field) == category for item in items) - wanted)
+                - tolerance,
+            ) ** 2
+            for field, categories, target, tolerance in counts
             if target is not None
             for category, wanted in zip(categories, target, strict=True)
         )
@@ -147,6 +160,19 @@ def compose_plan(
         count = structure.dish_count or max(DEFAULT_DISH_COUNT, min(structure.people, 6))
         requests = [None] * count
     pool = sorted(candidates, key=lambda item: item.score, reverse=True)
+    pantry_meal = (
+        constraints.inventory.strict and not quotas
+        and structure.meal_slot in ("未指定", "午餐", "晚餐")
+    )
+    stock = set(constraints.inventory.available) if pantry_meal else set()
+    styles = {
+        item.recipe.dish_id: (
+            stocked_ingredients(item.recipe, stock), frozenset(item.recipe.cook_method)
+        )
+        for item in pool
+    } if stock else {}
+    used_foods: set[str] = set()
+    used_styles: set[tuple[frozenset[str], frozenset[str]]] = set()
     selected: list[ScoredRecipe] = []
     names: set[str] = set()
     ids: set[str] = set()
@@ -163,6 +189,18 @@ def compose_plan(
             shortages[role or "菜品"] += 1
             continue
         chosen = eligible[0]
+        if styles:
+            # Cover available main ingredients before repeating a similar preparation.
+            # Menus with explicit role quotas keep their requested slot-by-slot selection.
+            chosen = min(eligible, key=lambda item: (
+                item.recipe.role == "甜点",
+                -len(styles[item.recipe.dish_id][0] - used_foods),
+                styles[item.recipe.dish_id] in used_styles,
+                not {"午餐", "晚餐"}.intersection(item.recipe.raw_label),
+            ))
+            foods, methods = styles[chosen.recipe.dish_id]
+            used_foods.update(foods)
+            used_styles.add((foods, methods))
         selected.append(chosen)
         names.add(chosen.recipe.name)
         ids.add(chosen.recipe.dish_id)

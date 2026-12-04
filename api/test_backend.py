@@ -7,6 +7,7 @@ from dialog import turn
 from retrieval import pool as retrieval
 from solver.schema import ConstraintStack, PlanSlot, SessionMeta
 from verify import expand_allergens, violations_for_card
+from verify.requirements import matches_inventory
 
 NOW = "2026-10-05T12:00:00+08:00"
 
@@ -59,6 +60,47 @@ def test_slot_ok_uses_the_same_verdict_as_the_pool():
 
     assert backend.slot_ok(slot, _stack())
     assert not backend.slot_ok(slot, _stack(["海鲜"]))
+
+
+@pytest.mark.parametrize(
+    ("recipe_id", "allergens", "forbidden_tags"),
+    [("r0092", ["大豆"], []), ("r0513", ["大豆"], []), ("r1060", [], ["spicy"])],
+)
+def test_pantry_staples_still_undergo_hard_filtering(recipe_id, allergens, forbidden_tags):
+    stack = _stack()
+    stack.inventory.available = ["番茄", "鸡蛋", "土豆"]
+    stack.inventory.strict = True
+    card = backend.lookup(recipe_id)
+    slot = _slot(card.dish_id, card.name)
+    assert matches_inventory(card, stack)
+    assert backend.slot_ok(slot, stack)
+    assert recipe_id in {candidate.dish_id for candidate in backend.candidates(stack)}
+
+    stack.hard.allergens = allergens
+    stack.hard.forbidden_tags = forbidden_tags
+    assert matches_inventory(card, stack)
+    assert not backend.slot_ok(slot, stack)
+    assert recipe_id not in {candidate.dish_id for candidate in backend.candidates(stack)}
+
+
+def test_non_dish_cards_cannot_enter_or_stay_in_a_menu():
+    stack = _stack()
+    candidates = {card.dish_id for card in backend.candidates(stack)}
+    for recipe_id in ("r0274", "r0466", "r0559", "r1381"):
+        card = backend.lookup(recipe_id)
+        assert card is not None
+        assert recipe_id not in candidates
+        assert not backend.slot_ok(_slot(recipe_id, card.name), stack)
+    assert {"r0449", "r1841"} <= candidates  # Both 八宝辣酱 entries are plated dishes.
+
+
+def test_nut_allergy_excludes_peanuts_and_unspecified_nut_mixes():
+    stack = _stack(["坚果"])
+    candidates = {card.dish_id for card in backend.candidates(stack)}
+    for recipe_id in ("r0033", "r0068"):  # 红枣核桃糯糕、花生芝麻粥
+        card = backend.lookup(recipe_id)
+        assert recipe_id not in candidates
+        assert not backend.slot_ok(_slot(recipe_id, card.name), stack)
 
 
 def test_dish_missing_from_library_cannot_stay():

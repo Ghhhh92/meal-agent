@@ -136,6 +136,34 @@ def _note(messages):
     return f"{dishes[0].get('菜名', '')}做法家常，适合今晚一起吃。"
 
 
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "家里现在就剩番茄、鸡蛋和土豆了，这顿饭还能怎么弄？要能当正餐。",
+        "两个人晚饭，冰箱里只有番茄、鸡蛋和土豆",
+    ],
+)
+def test_strict_pantry_produces_dinner_from_the_stock(live, monkeypatch, utterance):
+    assert recipe_backend.install()
+    monkeypatch.setattr(pipeline, "_model", None)
+    reply = pipeline.answer(_user([], utterance), "pantry")
+    text = "".join(reply.pieces)
+    assert extract_dish_names(text) == ["芙蓉蒸蛋", "葱香土豆泥", "酸辣土豆丝"]
+    pool = recipe_backend.candidates(
+        pipeline._load(pipeline._store, "pantry", [utterance])
+    )
+    # 青椒番茄土豆片 requires a fresh vegetable outside the inventory.
+    assert "r1459" not in {card.dish_id for card in pool}
+
+
+def test_pantry_shortage_keeps_only_available_library_dishes_without_a_model(live, monkeypatch):
+    assert recipe_backend.install()
+    monkeypatch.setattr(pipeline, "_model", None)
+    text, _ = _say(_user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜"))
+    assert extract_dish_names(text) == ["醋溜白菜"]
+    assert "未满足：2道菜（当前1道）；1道汤羹（当前0道）" in text
+
+
 def test_catalog_mode_drops_supplements_even_when_restoring(live, monkeypatch):
     class Model:
         def complete(self, messages, *, timeout=None, max_tokens=None):
@@ -150,7 +178,7 @@ def test_catalog_mode_drops_supplements_even_when_restoring(live, monkeypatch):
     _say(_user(history, "我对胡萝卜过敏"))
     monkeypatch.setenv("MEAL_AGENT_RECIPE_MODE", "catalog-only")
     text, _ = _say(_user(history, "恢复上一版"))
-    assert not extract_dish_names(text) and "【新拟】" not in "\n".join(extract_dish_names(text))
+    assert extract_dish_names(text) == ["醋溜白菜"]
     strict, _ = _say(_user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜"), "strict")
     assert all(not name.startswith("【新拟】") for name in extract_dish_names(strict))
     assert "未满足" in strict
@@ -176,7 +204,7 @@ def test_local_model_maps_soft_preferences_and_fills_reviewed_library_gaps(live,
     assert "偏好清淡" in text and "搭配说明" in text
     assert observed[0][1] == "口味想要温和一些"
 
-    pantry = _user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜")
+    pantry = _user([], "两个人吃晚饭，一菜一汤，家里就剩南瓜、胡萝卜、白菜，不吃辣")
     text, _ = _say(pantry, "pantry")
     assert any("补位菜" in system for system, _, _ in observed)
     names = extract_dish_names(text)
